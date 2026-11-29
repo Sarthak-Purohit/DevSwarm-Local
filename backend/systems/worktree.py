@@ -134,3 +134,7 @@ class WorktreeManager:
             cwd=self.repo_root,
             capture_output=True
         )
+    def reject_worktree(self, task_id: str) -> Tuple[bool, str]:
+        """Discards the isolated worktree and branch when a human rejects the AI's changes."""
+        self.cleanup_worktree(task_id)
+        return True, f"Rejected and discarded branch swarm/{task_id}."
