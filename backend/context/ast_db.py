@@ -1,9 +1,9 @@
 """
-ast_db.py  –  Days 4, 5, 7, 8 & 9: SQLite schema + read/write helpers for DevSwarm Local.
+ast_db.py  –  Days 4-10: SQLite schema + read/write helpers for DevSwarm Local.
 
 Creates three tables:
   tasks      – one row per coding task the orchestrator is working on
-  thoughts   – one row per "explanation" an agent produces (planner/coder/reviewer)
+  thoughts   – one row per "explanation" an agent produces (planner/coder/reviewer/test_writer)
   telemetry  – one row per task run, storing token counts and execution time
 
 Schema updated to match backend/schemas.py:
@@ -13,6 +13,7 @@ Schema updated to match backend/schemas.py:
 Day 7  adds: create_task() and log_thought() write helpers.
 Day 8  adds: get_task_history(), log_telemetry(), update_status().
 Day 9  adds: normalize_status(); update_status() now accepts display labels.
+Day 10 adds: STATUS_ALIASES (maps 'Generating Tests' → 'coding'); test_writer role in thoughts.
 
 We use only the Python standard library (sqlite3, pathlib).
 """
@@ -114,8 +115,9 @@ def init_db(db_path="devswarm.db"):
         # Other columns:
         #   task_id    – foreign key to tasks.id; matches SubTask.task_id
         #   agent_role – which pipeline agent wrote this thought.
-        #                Values: 'planner', 'coder', 'reviewer' – these map to
-        #                AgentOrchestrator.run_planner/run_coder/run_reviewer.
+        #                Values: 'planner', 'coder', 'reviewer', 'test_writer' – these
+        #                map to AgentOrchestrator.run_planner/run_coder/run_reviewer and
+        #                run_test_writer() respectively.
         #                NOTE: schemas.py's SubTask.role ('BACKEND_DATA',
         #                'FRONTEND_UI') is a *task-assignment* role, not an
         #                agent-pipeline stage – so agent_role uses different values.
@@ -126,7 +128,7 @@ def init_db(db_path="devswarm.db"):
                 task_id           TEXT NOT NULL
                                   REFERENCES tasks(id),
                 agent_role        TEXT NOT NULL
-                                  CHECK(agent_role IN ('planner', 'coder', 'reviewer')),
+                                  CHECK(agent_role IN ('planner', 'coder', 'reviewer', 'test_writer')),
                 step_number       INTEGER,
                 explanation       TEXT NOT NULL,
                 why_this_decision TEXT,
@@ -243,8 +245,8 @@ def log_thought(task_id, agent_role, explanation,
     task_id           : str       – the task this thought belongs to;
                                     must exist in tasks (enforced by FK constraint)
     agent_role        : str       – which pipeline stage produced this thought;
-                                    must be one of: 'planner', 'coder', 'reviewer'
-                                    (enforced by CHECK constraint)
+                                    must be one of: 'planner', 'coder', 'reviewer',
+                                    'test_writer' (enforced by CHECK constraint)
     explanation       : str       – plain-English description a human can read;
                                     maps to ExplainabilityLog.human_explanation
     step_number       : int|None  – which coding step this belongs to;
@@ -265,7 +267,7 @@ def log_thought(task_id, agent_role, explanation,
     ------
     sqlite3.IntegrityError
         If task_id does not exist in tasks (foreign-key violation), or if
-        agent_role is not one of the three allowed values (CHECK violation).
+        agent_role is not one of the four allowed values (CHECK violation).
         We intentionally let this propagate so the orchestrator knows immediately
         when it has passed bad data, rather than silently recording garbage.
     """
@@ -416,6 +418,19 @@ def log_telemetry(task_id, tokens_before, tokens_after,
 
 
 # ---------------------------------------------------------------------------
+# STATUS_ALIASES  –  map normalised-but-not-canonical values to canonical ones
+# (Day 10)
+# ---------------------------------------------------------------------------
+
+# The Test-Writer step in the orchestrator reports "Generating Tests", which
+# has no Kanban column of its own (there is no 'generating_tests' status in
+# the tasks table).  We map it to 'coding' – the closest pipeline stage the
+# tasks table allows.  Add more entries here if the orchestrator gains new
+# display labels that need to be redirected.
+STATUS_ALIASES = {"generating_tests": "coding"}
+
+
+# ---------------------------------------------------------------------------
 # SECTION 7  –  normalize_status  (Day 9)
 # ---------------------------------------------------------------------------
 
@@ -466,20 +481,20 @@ def normalize_status(status):
 def update_status(task_id, status, risk_score=None, db_path="devswarm.db"):
     """Update the status (and optionally risk_score) of an existing task.
 
-    The status argument is normalised via normalize_status() before it is
-    written to the database, so teammates can pass display labels like
-    "Ready to Merge" or "Needs Human Help" and they are automatically
-    converted to the canonical snake_case form required by the CHECK constraint.
-    Invalid words (e.g. "Generating Tests" → "generating_tests", "banana")
-    are still refused by the CHECK constraint after normalisation.
+    The status argument is first normalised via normalize_status() (strips
+    whitespace, lowercases, replaces spaces/hyphens with underscores), then
+    an alias lookup is applied via STATUS_ALIASES so that orchestrator labels
+    like "Generating Tests" are stored as "coding".  After aliasing, anything
+    still not in the six canonical values is refused by the CHECK constraint.
 
     Parameters
     ----------
     task_id    : str       – which task to update (must already exist)
     status     : str       – new status value; display labels such as
-                             "Ready to Merge" are accepted and normalised;
+                             "Ready to Merge" or "Generating Tests" are accepted
+                             and normalised/aliased to canonical snake_case;
                              must map to one of the six canonical values after
-                             normalisation (enforced by DB CHECK constraint)
+                             normalisation + aliasing (enforced by DB CHECK)
     risk_score : str|None  – if given, also set tasks.risk_score; must be
                              'LOW', 'MEDIUM', 'HIGH' or None (the CHECK
                              constraint enforces this at the database level)
@@ -496,13 +511,19 @@ def update_status(task_id, status, risk_score=None, db_path="devswarm.db"):
         ValueError (not IntegrityError) because "task not found" is a logic
         error from the caller, not a database constraint violation.
     sqlite3.IntegrityError
-        If the normalised status or risk_score fails the CHECK constraint.
+        If the normalised+aliased status or risk_score fails the CHECK constraint.
         We let this propagate directly from SQLite so no information is lost.
     """
 
     # Normalise the status string before saving so that display labels from
     # orchestrator.py ("Coding", "Ready to Merge", etc.) work transparently.
     status = normalize_status(status)
+
+    # Apply the alias table: convert any normalised label that has no direct
+    # DB match to its canonical equivalent.  STATUS_ALIASES.get(status, status)
+    # returns the aliased value if one exists, or the original string if not.
+    # Example: "generating_tests" → "coding"; "review" → "review" (no alias).
+    status = STATUS_ALIASES.get(status, status)
 
     conn = get_connection(db_path)
     try:

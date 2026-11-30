@@ -1,90 +1,124 @@
 # backend/context — Context, AST & Audit Database
 
-## What each file does
+Two modules: **skeletonizer.py** compresses a Python codebase into a compact
+skeleton so the LLM context window is used efficiently. **ast_db.py** persists
+task state, agent thoughts, and token telemetry in a SQLite database.
 
-| File | Purpose |
-|------|---------|
-| `skeletonizer.py` | Reads `.py` files and produces a compact **skeleton** (signatures + first docstring line only). Runs on a single file or an entire folder. |
-| `ast_db.py` | Creates and owns the **SQLite schema** (`tasks`, `thoughts`, `telemetry`). Day 4/5 — no query helpers yet. |
-| `test_context.py` | Assert-based tests. Runs with `pytest` **or** plain `python3.15 test_context.py`. |
-| `sample_for_testing.py` | Tiny fixture file used by the skeletonizer tests. |
-
----
-
-## How to run on Windows
+## Windows — how to run
 
 ```powershell
-# Skeletonize a single file
-python3.15 backend/context/skeletonizer.py backend/context/sample_for_testing.py
+# Run all tests
+Set-Location backend\context
+C:\Users\rstuv\.local\bin\python3.15.exe test_context.py
 
-# Skeletonize an entire folder (shows stats too)
-python3.15 backend/context/skeletonizer.py backend/
+# Skeleton of one file
+C:\Users\rstuv\.local\bin\python3.15.exe -c "from skeletonizer import skeleton_of_file; print(skeleton_of_file('skeletonizer.py'))"
 
-# Create / verify the database schema
-python3.15 backend/context/ast_db.py
+# Skeleton of the whole backend folder
+C:\Users\rstuv\.local\bin\python3.15.exe -c "from skeletonizer import skeleton_of_folder; print(skeleton_of_folder('../'))"
 
-# Run the tests (plain Python)
-python3.15 backend/context/test_context.py
-
-# Run the tests with pytest (if installed)
-pytest backend/context/test_context.py -v
+# Recreate the database (delete first if schema changed)
+Remove-Item -Force devswarm.db -ErrorAction SilentlyContinue
+C:\Users\rstuv\.local\bin\python3.15.exe ast_db.py
 ```
 
----
+## Public functions
+
+| File | Function | Arguments | Returns | Purpose |
+|---|---|---|---|---|
+| skeletonizer.py | `skeleton_of_file(path)` | `Path` | `str` | AST skeleton of one `.py` file |
+| skeletonizer.py | `skeleton_of_folder(folder)` | `Path` | `str` | Skeletons of all `.py` files in a folder (skips `__pycache__`, `venv`, etc.) |
+| skeletonizer.py | `estimate_tokens(text)` | `str` | `int` | `len(text) // 4` — rough LLM token estimate |
+| skeletonizer.py | `compression_stats(folder)` | `Path` | `dict` | `{tokens_before, tokens_after, tokens_saved, percent_saved, files_scanned}` |
+| skeletonizer.py | `get_repo_summary(repo_path)` | `Path\|str` | `dict` | Same keys as `compression_stats` plus `summary` (the full skeleton text) |
+| ast_db.py | `init_db(db_path)` | `str` | `None` | Create tables if they don't exist (idempotent) |
+| ast_db.py | `get_connection(db_path)` | `str` | `Connection` | Open SQLite connection with `PRAGMA foreign_keys = ON` |
+| ast_db.py | `create_task(task_id, description, branch_name, db_path)` | `str, str, str\|None, str` | `None` | Insert a task row (status = `queued`) |
+| ast_db.py | `log_thought(task_id, agent_role, explanation, step_number, why_this_decision, db_path)` | see below | `int` | Insert a thought row; returns its auto-increment id |
+| ast_db.py | `get_task_history(task_id, db_path)` | `str, str` | `dict\|None` | Return `{task, thoughts}` or `None` if task not found |
+| ast_db.py | `log_telemetry(task_id, tokens_before, tokens_after, execution_seconds, db_path)` | `str, int, int, float\|None, str` | `int` | Insert a telemetry row; returns its auto-increment id |
+| ast_db.py | `update_status(task_id, status, risk_score, db_path)` | `str, str, str\|None, str` | `None` | Update task status (accepts display labels); raises `ValueError` if task missing |
+| ast_db.py | `normalize_status(status)` | `str` | `str` | Strip, lowercase, replace spaces/hyphens with `_` |
 
 ## Table schemas
 
-### `tasks`
-| Column | Type | Notes | schemas.py field |
-|--------|------|-------|-----------------|
-| `id` | TEXT PK | Unique task identifier | `SubTask.task_id` |
-| `description` | TEXT NOT NULL | What the task does | `SubTask.description` |
-| `status` | TEXT NOT NULL | CHECK: `queued`, `coding`, `testing`, `review`, `ready_to_merge`, `needs_human_help` | *(pipeline-only, not in schemas.py)* |
-| `branch_name` | TEXT | Git worktree branch for this task | *(pipeline-only)* |
-| `risk_score` | TEXT nullable | CHECK: `LOW`, `MEDIUM`, `HIGH` or NULL. Set by the Reviewer agent after review. | `ReviewerVerdict.risk_score` |
-| `created_at` | TEXT | SQLite `CURRENT_TIMESTAMP` default | *(pipeline-only)* |
+**tasks**
 
-### `thoughts`
-| Column | Type | Notes | schemas.py field |
-|--------|------|-------|-----------------|
-| `id` | INTEGER PK AUTOINCREMENT | | |
-| `task_id` | TEXT NOT NULL | FK → `tasks.id` | `SubTask.task_id` |
-| `agent_role` | TEXT NOT NULL | CHECK: `planner`, `coder`, `reviewer` — maps to `AgentOrchestrator.run_*` methods. **Different** from `SubTask.role` (`BACKEND_DATA`/`FRONTEND_UI`), which is a task-assignment category. | *(pipeline stage, not directly in schemas.py)* |
-| `step_number` | INTEGER | Which coding step this thought belongs to (nullable for planner/reviewer) | `ExplainabilityLog.step_number` |
-| `explanation` | TEXT NOT NULL | Plain-English description a human can read | `ExplainabilityLog.human_explanation` |
-| `why_this_decision` | TEXT | Technical reasoning behind the agent's choice | `ExplainabilityLog.why_this_decision` |
-| `created_at` | TEXT | SQLite `CURRENT_TIMESTAMP` default | *(pipeline-only)* |
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT PK | maps to `SubTask.task_id` |
+| description | TEXT NOT NULL | maps to `SubTask.description` |
+| status | TEXT | `queued` · `coding` · `testing` · `review` · `ready_to_merge` · `needs_human_help` |
+| branch_name | TEXT | nullable |
+| risk_score | TEXT | `LOW` · `MEDIUM` · `HIGH` · `NULL`; maps to `ReviewerVerdict.risk_score` |
+| created_at | TEXT | auto-filled by SQLite |
 
-### `telemetry`
-| Column | Type | Notes | schemas.py field |
-|--------|------|-------|-----------------|
-| `id` | INTEGER PK AUTOINCREMENT | | |
-| `task_id` | TEXT NOT NULL | FK → `tasks.id` | `SubTask.task_id` |
-| `tokens_before` | INTEGER | Raw source token estimate from `estimate_tokens()` | *(pipeline-only)* |
-| `tokens_after` | INTEGER | Skeleton token estimate from `estimate_tokens()` | *(pipeline-only)* |
-| `execution_seconds` | REAL | Pipeline wall-clock time (float) | *(pipeline-only)* |
-| `created_at` | TEXT | SQLite `CURRENT_TIMESTAMP` default | *(pipeline-only)* |
+**thoughts**
 
-> [!NOTE]
-> `thoughts.agent_role` (`planner`/`coder`/`reviewer`) is **not** the same as
-> `SubTask.role` (`BACKEND_DATA`/`FRONTEND_UI`).  `SubTask.role` is a task-assignment
-> role set by the planner; `agent_role` identifies which pipeline stage produced a thought.
+| Column | Type | Notes |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT | |
+| task_id | TEXT FK→tasks.id | |
+| agent_role | TEXT | `planner` · `coder` · `reviewer` · `test_writer` |
+| step_number | INTEGER | nullable; maps to `ExplainabilityLog.step_number` |
+| explanation | TEXT NOT NULL | maps to `ExplainabilityLog.human_explanation` |
+| why_this_decision | TEXT | nullable; maps to `ExplainabilityLog.why_this_decision` |
+| created_at | TEXT | auto-filled |
 
----
+**telemetry** — `id`, `task_id FK`, `tokens_before INT`, `tokens_after INT`, `execution_seconds REAL`, `created_at TEXT`
 
-## Mapping: database columns ↔ schemas.py fields
+## Mapping to schemas.py
 
-| schemas.py class | schemas.py field | Table | Column |
-|-----------------|-----------------|-------|--------|
-| `SubTask` | `task_id` | `tasks` | `id` |
-| `SubTask` | `description` | `tasks` | `description` |
-| `ReviewerVerdict` | `risk_score` | `tasks` | `risk_score` |
-| `SubTask` | `task_id` | `thoughts` | `task_id` |
-| `ExplainabilityLog` | `step_number` | `thoughts` | `step_number` |
-| `ExplainabilityLog` | `human_explanation` | `thoughts` | `explanation` |
-| `ExplainabilityLog` | `why_this_decision` | `thoughts` | `why_this_decision` |
+| schemas.py field | DB column |
+|---|---|
+| `SubTask.task_id` | `tasks.id` |
+| `SubTask.description` | `tasks.description` |
+| `ReviewerVerdict.risk_score` | `tasks.risk_score` |
+| `ExplainabilityLog.step_number` | `thoughts.step_number` |
+| `ExplainabilityLog.human_explanation` | `thoughts.explanation` |
+| `ExplainabilityLog.why_this_decision` | `thoughts.why_this_decision` |
 
----
+## Copy-paste example (all 6 public functions)
 
-## Indexes
-`idx_thoughts_task_id` on `thoughts(task_id)` and `idx_telemetry_task_id` on `telemetry(task_id)` — both created by `init_db()`.
+```python
+import tempfile, os
+from pathlib import Path
+from skeletonizer import get_repo_summary
+from ast_db import init_db, create_task, log_telemetry, log_thought, update_status, get_task_history
+
+# --- setup: temporary database so this example is self-contained ---
+fd, DB = tempfile.mkstemp(suffix=".db")
+os.close(fd)
+init_db(DB)
+
+# 1. get_repo_summary – compress the codebase and measure tokens saved
+summary = get_repo_summary(Path(__file__).parent)
+print(f"Files scanned: {summary['files_scanned']}")
+print(f"Tokens saved:  {summary['tokens_saved']} ({summary['percent_saved']:.1f}%)")
+
+# 2. create_task – register a new task (status starts as 'queued')
+create_task("task-example", "Build the divide endpoint", branch_name="feature/divide", db_path=DB)
+
+# 3. log_telemetry – store the token numbers alongside the task
+log_telemetry("task-example", summary["tokens_before"], summary["tokens_after"], db_path=DB)
+
+# 4. log_thought – record one thought per agent that ran
+log_thought("task-example", "planner", "Split into 2 subtasks.", db_path=DB)
+log_thought("task-example", "coder",   "Implemented divide().",  step_number=1, db_path=DB)
+log_thought("task-example", "test_writer", "Generated 5 pytest cases.", step_number=1, db_path=DB)
+log_thought("task-example", "reviewer", "Looks clean.", db_path=DB)
+
+# 5. update_status – advance status using the orchestrator's display labels
+update_status("task-example", "Coding",         db_path=DB)
+update_status("task-example", "Testing",        db_path=DB)
+update_status("task-example", "Ready to Merge", db_path=DB)
+
+# 6. get_task_history – read everything back (None → 404 in the API layer)
+history = get_task_history("task-example", db_path=DB)
+print(f"Status: {history['task']['status']}")
+print(f"Thoughts: {len(history['thoughts'])}")
+
+os.unlink(DB)
+```
+
+See [integration_notes.md](integration_notes.md) for orchestrator hookup details.

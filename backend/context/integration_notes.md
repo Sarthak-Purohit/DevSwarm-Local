@@ -1,4 +1,4 @@
-# Integration Notes — Context & Audit DB (Day 9)
+# Integration Notes — Context & Audit DB (Day 10)
 
 > Written for teammates who own `backend/agents/orchestrator.py` and `backend/agents/cli.py`.
 > Read-only for everyone except the Context/AST Lead.
@@ -30,7 +30,7 @@
 | Field | Allowed values |
 |---|---|
 | `tasks.status` | `queued` · `coding` · `testing` · `review` · `ready_to_merge` · `needs_human_help` |
-| `thoughts.agent_role` | `planner` · `coder` · `reviewer` |
+| `thoughts.agent_role` | `planner` · `coder` · `reviewer` · `test_writer` |
 | `tasks.risk_score` | `LOW` · `MEDIUM` · `HIGH` · `NULL` |
 
 ---
@@ -39,14 +39,14 @@
 
 | # | Their string (orchestrator.py line) | Stored as | Action needed |
 |---|---|---|---|
-| M1 | `"Generating Tests"` (line 158) — passed to `_notify()` | *(no match even after normalisation → `generating_tests`)* | **Open Q for orchestrator owner:** Should this be stored as `status = "coding"` (closest match) or do we need a new status value added to the DB? |
+| M1 | `"Generating Tests"` (line 158) — passed to `_notify()` | `coding` | ✅ **Resolved (Day 10)** — `STATUS_ALIASES` maps `generating_tests` → `coding`. No change needed in orchestrator; `update_status("Generating Tests")` now works. |
 | M2 | `"Coding"` (line 173) | `coding` | ✅ **No change needed** — `update_status()` now accepts this display label directly. |
 | M3 | `"Testing"` (line 189) | `testing` | ✅ **No change needed** — `update_status()` now accepts this display label directly. |
 | M4 | `"Review"` (line 200) | `review` | ✅ **No change needed** — `update_status()` now accepts this display label directly. |
 | M5 | `"Ready to Merge"` (line 202) | `ready_to_merge` | ✅ **No change needed** — `update_status()` now accepts this display label directly. |
 | M6 | `"Needs Human Help"` (line 209) | `needs_human_help` | ✅ **No change needed** — `update_status()` now accepts this display label directly. |
-| M7 | `run_test_writer()` produces a `TestSuiteStep` — no `agent_role` for test-writer in DB | `thoughts.agent_role` only allows `planner`, `coder`, `reviewer` | **Open Q for orchestrator owner:** Should test-writer thoughts be stored under role `"coder"` (since it generates code) or should we add `"test_writer"` as a new allowed role? |
-| M8 | `cli.py` line 29: passes a hardcoded string as `repo_skeleton` | `get_repo_summary("backend")["summary"]` | **Open Q for CLI owner:** Replace the hardcoded skeleton string with `get_repo_summary("backend")["summary"]` to use real AST data. |
+| M7 | `run_test_writer()` produces a `TestSuiteStep` — no `agent_role` for test-writer in DB | `test_writer` | ✅ **Resolved (Day 10)** — `test_writer` added to `thoughts.agent_role` CHECK. **Action: everyone must delete their local `devswarm.db` and run `python3.15 ast_db.py` once to recreate with the new schema.** |
+| M8 | `cli.py` line 29: passes a hardcoded string as `repo_skeleton` | `get_repo_summary("backend")["summary"]` | **Still open.** Use an absolute path (e.g. `Path(__file__).parent.parent` from orchestrator.py) rather than the relative string `"backend"` to avoid working-directory issues. |
 
 ---
 

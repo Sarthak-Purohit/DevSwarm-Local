@@ -31,6 +31,7 @@ from skeletonizer import (
 from ast_db import (
     init_db, get_connection, create_task, log_thought,
     get_task_history, log_telemetry, update_status, normalize_status,
+    STATUS_ALIASES,
 )
 
 # Absolute path to the sample file sitting next to this test file.
@@ -999,24 +1000,26 @@ def test_update_status_accepts_display_labels():
         _remove_db(db_path)
 
 
-def test_update_status_generating_tests_still_raises():
-    """'Generating Tests' normalises to 'generating_tests' which is NOT allowed."""
+def test_update_status_generating_tests_stored_as_coding():
+    """'Generating Tests' normalises to 'generating_tests', then aliases to 'coding'."""
     db_path = _temp_db_path()
     try:
         init_db(db_path)
-        create_task("norm-02", "Bad status test", db_path=db_path)
+        create_task("norm-02", "Alias test", db_path=db_path)
 
-        raised = False
-        try:
-            # "Generating Tests" → "generating_tests" after normalisation;
-            # the CHECK constraint must still reject it.
-            update_status("norm-02", "Generating Tests", db_path=db_path)
-        except sqlite3.IntegrityError:
-            raised = True
+        # After Day 10: STATUS_ALIASES maps 'generating_tests' → 'coding',
+        # so update_status must SUCCEED and store 'coding' in the DB.
+        update_status("norm-02", "Generating Tests", db_path=db_path)
 
-        assert raised, (
-            "Expected IntegrityError for 'Generating Tests' "
-            "(normalises to 'generating_tests', not a valid status)."
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?", ("norm-02",)
+        ).fetchone()
+        conn.close()
+
+        # The alias must have converted the display label to 'coding'.
+        assert row[0] == "coding", (
+            f"Expected 'coding' via alias, got {row[0]!r}"
         )
     finally:
         _remove_db(db_path)
@@ -1055,6 +1058,162 @@ def test_update_status_unknown_task_still_raises_value_error():
             raised = True
 
         assert raised, "Expected ValueError for unknown task_id."
+    finally:
+        _remove_db(db_path)
+
+
+# ===========================================================================
+# TESTS aj-al  –  STATUS_ALIASES and test_writer role  (Day 10)
+# ===========================================================================
+
+def test_generating_nonsense_raises_integrity_error():
+    """'Generating Nonsense' has no alias, so it must still raise IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("alias-01", "Nonsense test", db_path=db_path)
+
+        raised = False
+        try:
+            # "Generating Nonsense" → "generating_nonsense" after normalisation;
+            # no alias exists for it, so the CHECK constraint must reject it.
+            update_status("alias-01", "Generating Nonsense", db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for 'Generating Nonsense' (no alias)."
+    finally:
+        _remove_db(db_path)
+
+
+def test_status_aliases_dict_has_generating_tests():
+    """STATUS_ALIASES must contain the 'generating_tests' → 'coding' mapping."""
+    # We import STATUS_ALIASES at the top of this file and check the mapping
+    # directly so the test is independent of the database.
+    assert "generating_tests" in STATUS_ALIASES, (
+        "STATUS_ALIASES must have a 'generating_tests' key."
+    )
+    assert STATUS_ALIASES["generating_tests"] == "coding", (
+        f"Expected 'coding', got {STATUS_ALIASES['generating_tests']!r}"
+    )
+
+
+def test_log_thought_test_writer_accepted():
+    """log_thought with agent_role='test_writer' must succeed after Day 10 schema."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("tw-01", "Test-writer thought test", db_path=db_path)
+
+        # 'test_writer' was added to the CHECK constraint in Day 10.
+        # This must NOT raise any exception.
+        new_id = log_thought(
+            task_id="tw-01",
+            agent_role="test_writer",
+            explanation="Generated pytest suite for the divide method.",
+            step_number=1,
+            why_this_decision="Covers edge cases: zero divisor and negative input.",
+            db_path=db_path,
+        )
+
+        # Verify it returns a valid integer id (the autoincrement row id).
+        assert isinstance(new_id, int) and new_id >= 1, (
+            f"Expected a positive int id, got {new_id!r}"
+        )
+
+        # Read the row back to confirm agent_role was stored correctly.
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT agent_role FROM thoughts WHERE id = ?", (new_id,)
+        ).fetchone()
+        conn.close()
+
+        assert row is not None, "Thought row not found after log_thought."
+        assert row[0] == "test_writer", (
+            f"Expected 'test_writer', got {row[0]!r}"
+        )
+    finally:
+        _remove_db(db_path)
+
+
+def test_full_flow_all_four_roles():
+    """Full flow: get_repo_summary → create_task → log_telemetry → 4 thoughts
+    (planner, coder, test_writer, reviewer) → update_status through display labels
+    → get_task_history; assert final status 'ready_to_merge' and 4 thoughts."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        # Step 1: get real compression numbers from the backend folder.
+        # BACKEND is defined at the top of this file as Path(__file__).parent.parent.
+        summary = get_repo_summary(BACKEND)
+        assert summary["tokens_before"] > summary["tokens_after"], (
+            "Skeleton should be smaller than the raw source."
+        )
+
+        # Step 2: register the task with status='queued' (default).
+        create_task("flow-day10", "Day 10 full-flow test", db_path=db_path)
+
+        # Step 3: store token telemetry using the numbers from get_repo_summary.
+        tel_id = log_telemetry(
+            "flow-day10",
+            tokens_before=summary["tokens_before"],
+            tokens_after=summary["tokens_after"],
+            db_path=db_path,
+        )
+        assert isinstance(tel_id, int) and tel_id >= 1
+
+        # Step 4: log one thought for each of the four agent roles.
+        # All four must be accepted by the CHECK constraint after Day 10.
+        log_thought("flow-day10", "planner",
+                    "Split the feature into two subtasks.",
+                    db_path=db_path)
+        log_thought("flow-day10", "coder",
+                    "Implemented the divide endpoint.",
+                    step_number=1,
+                    why_this_decision="Raises ValueError on zero divisor.",
+                    db_path=db_path)
+        log_thought("flow-day10", "test_writer",
+                    "Generated pytest suite covering 5 edge cases.",
+                    step_number=1,
+                    db_path=db_path)
+        log_thought("flow-day10", "reviewer",
+                    "Code is clean; no security issues found.",
+                    db_path=db_path)
+
+        # Step 5: advance status through display labels (as the orchestrator does).
+        # Each update_status call must accept the display label and store the
+        # canonical snake_case value via normalize_status().
+        update_status("flow-day10", "Coding",         db_path=db_path)
+        update_status("flow-day10", "Testing",        db_path=db_path)
+        update_status("flow-day10", "Review",         db_path=db_path)
+        # 'Generating Tests' is an alias → stored as 'coding'; test it here too.
+        update_status("flow-day10", "Generating Tests", db_path=db_path)
+        # Advance to the final state through the remaining stages.
+        update_status("flow-day10", "Review",         db_path=db_path)
+        update_status("flow-day10", "Ready to Merge", db_path=db_path)
+
+        # Step 6: read everything back through get_task_history and verify.
+        history = get_task_history("flow-day10", db_path=db_path)
+
+        assert history is not None, "get_task_history returned None unexpectedly."
+
+        # Final status must be 'ready_to_merge' (normalised from 'Ready to Merge').
+        assert history["task"]["status"] == "ready_to_merge", (
+            f"Expected 'ready_to_merge', got {history['task']['status']!r}"
+        )
+
+        # All four thoughts (planner, coder, test_writer, reviewer) must be present.
+        thoughts = history["thoughts"]
+        assert len(thoughts) == 4, (
+            f"Expected 4 thoughts, got {len(thoughts)}"
+        )
+
+        # Verify each thought's agent_role in insertion order (oldest first).
+        roles = [t["agent_role"] for t in thoughts]
+        assert roles == ["planner", "coder", "test_writer", "reviewer"], (
+            f"Unexpected roles or order: {roles}"
+        )
     finally:
         _remove_db(db_path)
 
