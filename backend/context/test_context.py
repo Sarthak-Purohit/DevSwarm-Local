@@ -1,5 +1,5 @@
 """
-test_context.py  –  Days 5 + schema-update + Day 6: tests for skeletonizer.py and ast_db.py.
+test_context.py  –  Days 5 + schema-update + Days 6 & 7: tests for skeletonizer.py and ast_db.py.
 
 Runs under pytest OR plain python3.15 (a minimal runner is at the bottom).
 Every test uses a temporary database file so no devswarm.db is left behind.
@@ -28,7 +28,7 @@ from skeletonizer import (
     skeleton_of_file, skeleton_of_folder, estimate_tokens,
     compression_stats, get_repo_summary,
 )
-from ast_db import init_db, get_connection
+from ast_db import init_db, get_connection, create_task, log_thought
 
 # Absolute path to the sample file sitting next to this test file.
 SAMPLE = Path(__file__).parent / "sample_for_testing.py"
@@ -467,6 +467,210 @@ def test_get_repo_summary_contains_class_calculator():
     assert "class Calculator" in result["summary"], (
         "Expected 'class Calculator' in summary – is sample_for_testing.py present?"
     )
+
+
+# ===========================================================================
+# TESTS n-t  –  create_task and log_thought  (Day 7)
+# ===========================================================================
+
+def test_create_task_reads_back_correctly():
+    """create_task inserts a row; status is 'queued' and branch_name is saved."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        # Call our new helper to insert a task.
+        create_task("task-001", "Build the login endpoint",
+                    branch_name="feature/login", db_path=db_path)
+
+        # Open a fresh connection to read the row back directly with SQL.
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT id, description, status, branch_name"
+            " FROM tasks WHERE id = ?",
+            ("task-001",)
+        ).fetchone()
+        conn.close()
+
+        assert row is not None, "Row not found after create_task."
+        task_id, description, status, branch_name = row
+        assert task_id == "task-001"
+        assert description == "Build the login endpoint"
+        # create_task must always set status to 'queued'.
+        assert status == "queued", f"Expected 'queued', got {status!r}"
+        assert branch_name == "feature/login"
+    finally:
+        _remove_db(db_path)
+
+
+def test_create_task_duplicate_raises():
+    """create_task with an already-used task_id must raise sqlite3.IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("dup-001", "First insert", db_path=db_path)
+
+        raised = False
+        try:
+            # Inserting the same task_id a second time must violate PRIMARY KEY.
+            create_task("dup-001", "Second insert", db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for duplicate task_id."
+    finally:
+        _remove_db(db_path)
+
+
+def test_log_thought_returns_id_and_reads_back():
+    """log_thought returns an integer id; all five fields survive a round-trip."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("task-002", "Write tests", db_path=db_path)
+
+        new_id = log_thought(
+            task_id="task-002",
+            agent_role="coder",
+            explanation="Wrote the divide method.",
+            step_number=2,
+            why_this_decision="Handles zero-division via ValueError.",
+            db_path=db_path,
+        )
+
+        # log_thought must return an integer (the auto-incremented row id).
+        assert isinstance(new_id, int), f"Expected int, got {type(new_id)}"
+        assert new_id >= 1, "Row id must be a positive integer."
+
+        # Read the row back and check every column.
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT task_id, agent_role, explanation, step_number, why_this_decision"
+            " FROM thoughts WHERE id = ?",
+            (new_id,)
+        ).fetchone()
+        conn.close()
+
+        assert row is not None, "Thought row not found after log_thought."
+        t_id, role, expl, step, why = row
+        assert t_id == "task-002"
+        assert role == "coder"
+        assert expl == "Wrote the divide method."
+        assert step == 2
+        assert why == "Handles zero-division via ValueError."
+    finally:
+        _remove_db(db_path)
+
+
+def test_log_thought_optional_fields_are_null():
+    """log_thought works when step_number and why_this_decision are omitted (NULL)."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("task-003", "Planner run", db_path=db_path)
+
+        # Pass only the required arguments; optionals default to None.
+        new_id = log_thought(
+            task_id="task-003",
+            agent_role="planner",
+            explanation="Broke the feature into two subtasks.",
+            db_path=db_path,
+        )
+
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT step_number, why_this_decision FROM thoughts WHERE id = ?",
+            (new_id,)
+        ).fetchone()
+        conn.close()
+
+        assert row is not None, "Thought row not found."
+        step, why = row
+        # SQLite stores Python None as NULL; fetchone() returns None for NULL.
+        assert step is None, f"step_number should be NULL, got {step!r}"
+        assert why is None, f"why_this_decision should be NULL, got {why!r}"
+    finally:
+        _remove_db(db_path)
+
+
+def test_log_thought_unknown_task_raises():
+    """log_thought for a task_id not in tasks must raise sqlite3.IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        raised = False
+        try:
+            # 'ghost-task' was never inserted into tasks – FK must reject this.
+            log_thought(
+                task_id="ghost-task",
+                agent_role="planner",
+                explanation="This should fail.",
+                db_path=db_path,
+            )
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for missing task_id."
+    finally:
+        _remove_db(db_path)
+
+
+def test_log_thought_bad_role_raises():
+    """log_thought with agent_role 'banana' must raise sqlite3.IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("task-004", "Some task", db_path=db_path)
+
+        raised = False
+        try:
+            # 'banana' is not in the CHECK constraint – must be rejected.
+            log_thought(
+                task_id="task-004",
+                agent_role="banana",
+                explanation="Bad role.",
+                db_path=db_path,
+            )
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for invalid agent_role."
+    finally:
+        _remove_db(db_path)
+
+
+def test_sql_injection_stored_as_plain_text():
+    """An injection-style description is stored safely; the tasks table still exists."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        # This string contains SQL syntax that would be dangerous if interpolated
+        # directly into the query.  With ? placeholders it must be stored as
+        # plain text without any effect on the database structure.
+        evil = "x'); DROP TABLE tasks; --"
+        create_task("task-safe", evil, db_path=db_path)
+
+        conn = get_connection(db_path)
+
+        # Verify the malicious string was stored verbatim, not executed.
+        row = conn.execute(
+            "SELECT description FROM tasks WHERE id = ?",
+            ("task-safe",)
+        ).fetchone()
+
+        # Verify the tasks table still exists (was not dropped).
+        tables = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone()
+        conn.close()
+
+        assert row is not None, "Row not found after injection attempt."
+        assert row[0] == evil, f"Description mismatch: {row[0]!r}"
+        assert tables is not None, "tasks table was dropped – SQL injection succeeded!"
+    finally:
+        _remove_db(db_path)
 
 
 # ===========================================================================

@@ -1,5 +1,5 @@
 """
-ast_db.py  –  Day 4 + Day 5 update: SQLite schema for DevSwarm Local.
+ast_db.py  –  Days 4, 5 & 7: SQLite schema + write helpers for DevSwarm Local.
 
 Creates three tables:
   tasks      – one row per coding task the orchestrator is working on
@@ -10,8 +10,10 @@ Schema updated to match backend/schemas.py:
   thoughts now stores step_number and why_this_decision from ExplainabilityLog.
   tasks now stores risk_score from ReviewerVerdict.
 
+Day 7 adds: create_task() and log_thought() write helpers.
+Day 8 will add: get_task_history(), log_telemetry(), update_status().
+
 We use only the Python standard library (sqlite3, pathlib).
-No log_thought() or get_task_history() yet – those are Week 2.
 """
 
 import sqlite3          # Built-in Python module for SQLite databases
@@ -180,7 +182,121 @@ def init_db(db_path="devswarm.db"):
 
 
 # ---------------------------------------------------------------------------
-# SECTION 3  –  __main__ block
+# SECTION 3  –  create_task  (Day 7)
+# ---------------------------------------------------------------------------
+
+def create_task(task_id, description, branch_name=None, db_path="devswarm.db"):
+    """Insert a new row into the tasks table with status set to 'queued'.
+
+    Parameters
+    ----------
+    task_id     : str  – unique identifier for this task (maps to SubTask.task_id)
+    description : str  – human-readable description of what the task does
+    branch_name : str or None  – the git worktree branch for this task;
+                                 may be None when the branch has not been created yet
+    db_path     : str  – path to the SQLite database file (default: devswarm.db)
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    sqlite3.IntegrityError
+        If task_id already exists in the tasks table (PRIMARY KEY violation).
+        We intentionally let this propagate rather than catching it, because
+        a duplicate task_id means the orchestrator tried to create the same
+        task twice – that is a logic error that the caller must handle, not
+        something we should silently ignore.
+    """
+
+    # get_connection() opens the DB and runs PRAGMA foreign_keys = ON.
+    conn = get_connection(db_path)
+    try:
+        # We use ? placeholders for every value – never f-strings or string
+        # concatenation – so that the values are treated as data, not as SQL.
+        # This prevents SQL injection even if task_id or description contains
+        # special characters like quotes or semicolons.
+        conn.execute(
+            "INSERT INTO tasks (id, description, status, branch_name)"
+            " VALUES (?, ?, 'queued', ?)",
+            (task_id, description, branch_name)
+        )
+        conn.commit()
+    finally:
+        # Always close explicitly on Windows to release the file lock.
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# SECTION 4  –  log_thought  (Day 7)
+# ---------------------------------------------------------------------------
+
+def log_thought(task_id, agent_role, explanation,
+                step_number=None, why_this_decision=None,
+                db_path="devswarm.db"):
+    """Insert a row into the thoughts table and return its auto-generated id.
+
+    Parameters
+    ----------
+    task_id           : str       – the task this thought belongs to;
+                                    must exist in tasks (enforced by FK constraint)
+    agent_role        : str       – which pipeline stage produced this thought;
+                                    must be one of: 'planner', 'coder', 'reviewer'
+                                    (enforced by CHECK constraint)
+    explanation       : str       – plain-English description a human can read;
+                                    maps to ExplainabilityLog.human_explanation
+    step_number       : int|None  – which coding step this belongs to;
+                                    maps to ExplainabilityLog.step_number;
+                                    None for planner/reviewer thoughts
+    why_this_decision : str|None  – technical reasoning behind the agent's choice;
+                                    maps to ExplainabilityLog.why_this_decision;
+                                    None when not provided
+    db_path           : str       – path to the SQLite database file
+
+    Returns
+    -------
+    int
+        The auto-incremented id of the newly inserted thoughts row.
+        The orchestrator can use this id to link follow-up data to the right row.
+
+    Raises
+    ------
+    sqlite3.IntegrityError
+        If task_id does not exist in tasks (foreign-key violation), or if
+        agent_role is not one of the three allowed values (CHECK violation).
+        We intentionally let this propagate so the orchestrator knows immediately
+        when it has passed bad data, rather than silently recording garbage.
+    """
+
+    conn = get_connection(db_path)
+    try:
+        # cursor() gives us a Cursor object whose .lastrowid we need after INSERT.
+        # conn.execute() returns a cursor too, but storing it explicitly makes
+        # the code clearer about why we need the cursor object at all.
+        cursor = conn.cursor()
+
+        # All five user-supplied values go through ? placeholders – never
+        # built into the SQL string – so special characters can't become SQL.
+        cursor.execute(
+            "INSERT INTO thoughts"
+            " (task_id, agent_role, explanation, step_number, why_this_decision)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (task_id, agent_role, explanation, step_number, why_this_decision)
+        )
+        conn.commit()
+
+        # lastrowid is the ROWID that SQLite assigned to the row we just inserted.
+        # For a table with INTEGER PRIMARY KEY AUTOINCREMENT this equals the new id.
+        new_id = cursor.lastrowid
+    finally:
+        conn.close()
+
+    return new_id
+
+
+# ---------------------------------------------------------------------------
+# SECTION 5  –  __main__ block
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
