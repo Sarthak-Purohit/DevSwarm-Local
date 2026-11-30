@@ -1,5 +1,5 @@
 """
-ast_db.py  –  Days 4, 5, 7 & 8: SQLite schema + read/write helpers for DevSwarm Local.
+ast_db.py  –  Days 4, 5, 7, 8 & 9: SQLite schema + read/write helpers for DevSwarm Local.
 
 Creates three tables:
   tasks      – one row per coding task the orchestrator is working on
@@ -10,8 +10,9 @@ Schema updated to match backend/schemas.py:
   thoughts now stores step_number and why_this_decision from ExplainabilityLog.
   tasks now stores risk_score from ReviewerVerdict.
 
-Day 7 adds: create_task() and log_thought() write helpers.
-Day 8 adds: get_task_history(), log_telemetry(), update_status().
+Day 7  adds: create_task() and log_thought() write helpers.
+Day 8  adds: get_task_history(), log_telemetry(), update_status().
+Day 9  adds: normalize_status(); update_status() now accepts display labels.
 
 We use only the Python standard library (sqlite3, pathlib).
 """
@@ -415,17 +416,70 @@ def log_telemetry(task_id, tokens_before, tokens_after,
 
 
 # ---------------------------------------------------------------------------
-# SECTION 7  –  update_status  (Day 8)
+# SECTION 7  –  normalize_status  (Day 9)
+# ---------------------------------------------------------------------------
+
+def normalize_status(status):
+    """Convert a display-label status string into the canonical DB form.
+
+    The orchestrator uses human-readable labels like "Ready to Merge" or
+    "Needs Human Help" (with capital letters and spaces) in its _notify()
+    calls and payload dict.  The tasks table CHECK constraint only accepts
+    snake_case lowercase strings.  This function bridges the gap so that
+    teammates can pass either form and always get the right DB value.
+
+    Parameters
+    ----------
+    status : str  – raw status string, possibly with spaces, hyphens, or
+                    mixed capitalisation (e.g. "Ready to Merge", "Coding")
+
+    Returns
+    -------
+    str
+        Normalised string: stripped, lowercased, spaces and hyphens replaced
+        with underscores.  Example: "Ready to Merge" → "ready_to_merge".
+
+    Note: this function does NOT validate the value – that is left to the
+    CHECK constraint in SQLite, which fires after normalize_status() runs
+    inside update_status().
+    """
+
+    # Strip leading/trailing whitespace so "  Testing " → "Testing".
+    cleaned = status.strip()
+
+    # Lowercase so "Coding" → "coding".
+    cleaned = cleaned.lower()
+
+    # Replace spaces and hyphens with underscores so "ready to merge"
+    # and "ready-to-merge" both become "ready_to_merge".
+    # We replace spaces first, then hyphens, to handle mixed input.
+    cleaned = cleaned.replace(" ", "_")
+    cleaned = cleaned.replace("-", "_")
+
+    return cleaned
+
+
+# ---------------------------------------------------------------------------
+# SECTION 8  –  update_status  (Day 8, updated Day 9)
 # ---------------------------------------------------------------------------
 
 def update_status(task_id, status, risk_score=None, db_path="devswarm.db"):
     """Update the status (and optionally risk_score) of an existing task.
 
+    The status argument is normalised via normalize_status() before it is
+    written to the database, so teammates can pass display labels like
+    "Ready to Merge" or "Needs Human Help" and they are automatically
+    converted to the canonical snake_case form required by the CHECK constraint.
+    Invalid words (e.g. "Generating Tests" → "generating_tests", "banana")
+    are still refused by the CHECK constraint after normalisation.
+
     Parameters
     ----------
     task_id    : str       – which task to update (must already exist)
-    status     : str       – new status value; must be one of the six allowed
-                             values enforced by the CHECK constraint in tasks
+    status     : str       – new status value; display labels such as
+                             "Ready to Merge" are accepted and normalised;
+                             must map to one of the six canonical values after
+                             normalisation (enforced by DB CHECK constraint)
     risk_score : str|None  – if given, also set tasks.risk_score; must be
                              'LOW', 'MEDIUM', 'HIGH' or None (the CHECK
                              constraint enforces this at the database level)
@@ -442,9 +496,13 @@ def update_status(task_id, status, risk_score=None, db_path="devswarm.db"):
         ValueError (not IntegrityError) because "task not found" is a logic
         error from the caller, not a database constraint violation.
     sqlite3.IntegrityError
-        If status or risk_score fails the CHECK constraint in the tasks table.
+        If the normalised status or risk_score fails the CHECK constraint.
         We let this propagate directly from SQLite so no information is lost.
     """
+
+    # Normalise the status string before saving so that display labels from
+    # orchestrator.py ("Coding", "Ready to Merge", etc.) work transparently.
+    status = normalize_status(status)
 
     conn = get_connection(db_path)
     try:
@@ -478,7 +536,7 @@ def update_status(task_id, status, risk_score=None, db_path="devswarm.db"):
 
 
 # ---------------------------------------------------------------------------
-# SECTION 8  –  __main__ block
+# SECTION 9  –  __main__ block
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":

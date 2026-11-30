@@ -1,5 +1,5 @@
 """
-test_context.py  –  Days 5 + schema-update + Days 6, 7 & 8: tests for skeletonizer.py and ast_db.py.
+test_context.py  –  Days 5 + schema-update + Days 6, 7, 8 & 9: tests for skeletonizer.py and ast_db.py.
 
 Runs under pytest OR plain python3.15 (a minimal runner is at the bottom).
 Every test uses a temporary database file so no devswarm.db is left behind.
@@ -30,7 +30,7 @@ from skeletonizer import (
 )
 from ast_db import (
     init_db, get_connection, create_task, log_thought,
-    get_task_history, log_telemetry, update_status,
+    get_task_history, log_telemetry, update_status, normalize_status,
 )
 
 # Absolute path to the sample file sitting next to this test file.
@@ -937,6 +937,124 @@ def test_full_pipeline_chain():
         assert len(history["thoughts"]) == 1
         assert history["thoughts"][0]["agent_role"] == "reviewer"
         assert "clean" in history["thoughts"][0]["explanation"]
+    finally:
+        _remove_db(db_path)
+
+
+# ===========================================================================
+# TESTS ab-ai  –  normalize_status and update_status display-label acceptance (Day 9)
+# ===========================================================================
+
+def test_normalize_status_display_labels():
+    """normalize_status must convert orchestrator display labels to canonical values."""
+    # Map of (input, expected output) pairs covering all five mismatches from
+    # integration_notes.md M2-M6, plus a leading-space edge case.
+    cases = [
+        ("Coding",          "coding"),
+        ("  Testing ",      "testing"),
+        ("Review",          "review"),
+        ("Ready to Merge",  "ready_to_merge"),
+        ("Needs Human Help","needs_human_help"),
+        # Already-canonical strings must pass through unchanged.
+        ("queued",          "queued"),
+        ("ready_to_merge",  "ready_to_merge"),
+    ]
+    for raw, expected in cases:
+        result = normalize_status(raw)
+        assert result == expected, (
+            f"normalize_status({raw!r}): expected {expected!r}, got {result!r}"
+        )
+
+
+def test_update_status_accepts_display_labels():
+    """update_status must accept orchestrator display labels and store canonical values."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("norm-01", "Normalisation test", db_path=db_path)
+
+        # Map of (display label, expected canonical value in DB).
+        cases = [
+            ("Coding",           "coding"),
+            ("  Testing ",       "testing"),
+            ("Review",           "review"),
+            ("Ready to Merge",   "ready_to_merge"),
+            ("Needs Human Help", "needs_human_help"),
+        ]
+
+        for label, expected_db_value in cases:
+            update_status("norm-01", label, db_path=db_path)
+
+            conn = get_connection(db_path)
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", ("norm-01",)
+            ).fetchone()
+            conn.close()
+
+            assert row[0] == expected_db_value, (
+                f"After update_status({label!r}): "
+                f"expected {expected_db_value!r}, got {row[0]!r}"
+            )
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_generating_tests_still_raises():
+    """'Generating Tests' normalises to 'generating_tests' which is NOT allowed."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("norm-02", "Bad status test", db_path=db_path)
+
+        raised = False
+        try:
+            # "Generating Tests" → "generating_tests" after normalisation;
+            # the CHECK constraint must still reject it.
+            update_status("norm-02", "Generating Tests", db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, (
+            "Expected IntegrityError for 'Generating Tests' "
+            "(normalises to 'generating_tests', not a valid status)."
+        )
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_banana_still_raises():
+    """'banana' is not a valid status even after normalisation."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("norm-03", "Banana test", db_path=db_path)
+
+        raised = False
+        try:
+            update_status("norm-03", "banana", db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for status 'banana'."
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_unknown_task_still_raises_value_error():
+    """Unknown task_id still raises ValueError even with a valid display label."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        raised = False
+        try:
+            # "Coding" is a valid display label; the ValueError must come from
+            # the missing task, not from the status check.
+            update_status("no-such-task", "Coding", db_path=db_path)
+        except ValueError:
+            raised = True
+
+        assert raised, "Expected ValueError for unknown task_id."
     finally:
         _remove_db(db_path)
 
