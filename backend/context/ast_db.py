@@ -1,5 +1,5 @@
 """
-ast_db.py  –  Days 4, 5 & 7: SQLite schema + write helpers for DevSwarm Local.
+ast_db.py  –  Days 4, 5, 7 & 8: SQLite schema + read/write helpers for DevSwarm Local.
 
 Creates three tables:
   tasks      – one row per coding task the orchestrator is working on
@@ -11,7 +11,7 @@ Schema updated to match backend/schemas.py:
   tasks now stores risk_score from ReviewerVerdict.
 
 Day 7 adds: create_task() and log_thought() write helpers.
-Day 8 will add: get_task_history(), log_telemetry(), update_status().
+Day 8 adds: get_task_history(), log_telemetry(), update_status().
 
 We use only the Python standard library (sqlite3, pathlib).
 """
@@ -296,7 +296,189 @@ def log_thought(task_id, agent_role, explanation,
 
 
 # ---------------------------------------------------------------------------
-# SECTION 5  –  __main__ block
+# SECTION 5  –  get_task_history  (Day 8)
+# ---------------------------------------------------------------------------
+
+def get_task_history(task_id, db_path="devswarm.db"):
+    """Return a task and all its thoughts, or None if the task does not exist.
+
+    Returning None (instead of raising an exception) is a deliberate design
+    choice: the API layer that calls this function can convert None into an
+    HTTP 404 response with a single 'if result is None' check, keeping the
+    database layer free of HTTP-level concerns.
+
+    Parameters
+    ----------
+    task_id : str  – the task to look up (maps to tasks.id)
+    db_path : str  – path to the SQLite database file (default: devswarm.db)
+
+    Returns
+    -------
+    None
+        If no row with this task_id exists in the tasks table.
+    dict
+        {
+          "task":    { all column names and values from the tasks row },
+          "thoughts": [ { all column names and values }, ... ]  ordered oldest first
+        }
+    """
+
+    conn = get_connection(db_path)
+    try:
+        # row_factory = sqlite3.Row makes fetchone() / fetchall() return objects
+        # whose columns can be accessed by name (row["id"]) as well as by index.
+        # We set it here so that dict(row) produces {"id": ..., "status": ...}
+        # automatically, without having to list every column name manually.
+        conn.row_factory = sqlite3.Row
+
+        # Fetch the task row using a ? placeholder – never string interpolation.
+        task_row = conn.execute(
+            "SELECT * FROM tasks WHERE id = ?",
+            (task_id,)
+        ).fetchone()
+
+        # If no row came back, the task does not exist – return None so the
+        # API caller can respond with a 404 without any extra logic here.
+        if task_row is None:
+            return None
+
+        # dict(row) converts the sqlite3.Row object into a plain Python dict.
+        # This makes the return value easy to serialise to JSON later.
+        task_dict = dict(task_row)
+
+        # Fetch all thoughts for this task, oldest first.
+        # ORDER BY id ASC works because AUTOINCREMENT ids are always increasing.
+        thought_rows = conn.execute(
+            "SELECT * FROM thoughts WHERE task_id = ? ORDER BY id ASC",
+            (task_id,)
+        ).fetchall()
+
+        # Convert each sqlite3.Row to a plain dict for the same reason as above.
+        thoughts_list = [dict(r) for r in thought_rows]
+
+    finally:
+        conn.close()
+
+    return {"task": task_dict, "thoughts": thoughts_list}
+
+
+# ---------------------------------------------------------------------------
+# SECTION 6  –  log_telemetry  (Day 8)
+# ---------------------------------------------------------------------------
+
+def log_telemetry(task_id, tokens_before, tokens_after,
+                  execution_seconds=None, db_path="devswarm.db"):
+    """Insert a row into the telemetry table and return its auto-generated id.
+
+    Parameters
+    ----------
+    task_id           : str        – task this telemetry belongs to;
+                                     must exist in tasks (enforced by FK constraint)
+    tokens_before     : int        – estimated token count of the raw source files
+    tokens_after      : int        – estimated token count of the skeleton
+    execution_seconds : float|None – wall-clock time the pipeline took; None if
+                                     timing was not measured for this run
+    db_path           : str        – path to the SQLite database file
+
+    Returns
+    -------
+    int
+        The auto-incremented id of the newly inserted telemetry row.
+
+    Raises
+    ------
+    sqlite3.IntegrityError
+        If task_id does not exist in the tasks table (foreign-key violation).
+        We let this propagate so the orchestrator notices the bad task_id
+        immediately rather than storing orphaned telemetry.
+    """
+
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.cursor()
+
+        # All values go through ? placeholders – never string formatting.
+        cursor.execute(
+            "INSERT INTO telemetry"
+            " (task_id, tokens_before, tokens_after, execution_seconds)"
+            " VALUES (?, ?, ?, ?)",
+            (task_id, tokens_before, tokens_after, execution_seconds)
+        )
+        conn.commit()
+
+        # lastrowid gives us the AUTOINCREMENT id assigned to the new row.
+        new_id = cursor.lastrowid
+    finally:
+        conn.close()
+
+    return new_id
+
+
+# ---------------------------------------------------------------------------
+# SECTION 7  –  update_status  (Day 8)
+# ---------------------------------------------------------------------------
+
+def update_status(task_id, status, risk_score=None, db_path="devswarm.db"):
+    """Update the status (and optionally risk_score) of an existing task.
+
+    Parameters
+    ----------
+    task_id    : str       – which task to update (must already exist)
+    status     : str       – new status value; must be one of the six allowed
+                             values enforced by the CHECK constraint in tasks
+    risk_score : str|None  – if given, also set tasks.risk_score; must be
+                             'LOW', 'MEDIUM', 'HIGH' or None (the CHECK
+                             constraint enforces this at the database level)
+    db_path    : str       – path to the SQLite database file
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If task_id does not match any row in the tasks table.  We raise
+        ValueError (not IntegrityError) because "task not found" is a logic
+        error from the caller, not a database constraint violation.
+    sqlite3.IntegrityError
+        If status or risk_score fails the CHECK constraint in the tasks table.
+        We let this propagate directly from SQLite so no information is lost.
+    """
+
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.cursor()
+
+        if risk_score is not None:
+            # Update both columns when a risk_score was supplied.
+            # We name both columns explicitly so the query is easy to read.
+            cursor.execute(
+                "UPDATE tasks SET status = ?, risk_score = ? WHERE id = ?",
+                (status, risk_score, task_id)
+            )
+        else:
+            # Update only status when risk_score was not provided.
+            cursor.execute(
+                "UPDATE tasks SET status = ? WHERE id = ?",
+                (status, task_id)
+            )
+
+        conn.commit()
+
+        # cursor.rowcount tells us how many rows the UPDATE actually changed.
+        # If it is 0, the WHERE id = ? clause matched nothing, meaning the
+        # task_id does not exist.  We raise ValueError so the caller gets a
+        # clear Python-level error rather than a silent no-op.
+        if cursor.rowcount == 0:
+            raise ValueError(f"Task not found: {task_id!r}")
+
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# SECTION 8  –  __main__ block
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":

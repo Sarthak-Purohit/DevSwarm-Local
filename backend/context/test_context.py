@@ -1,5 +1,5 @@
 """
-test_context.py  –  Days 5 + schema-update + Days 6 & 7: tests for skeletonizer.py and ast_db.py.
+test_context.py  –  Days 5 + schema-update + Days 6, 7 & 8: tests for skeletonizer.py and ast_db.py.
 
 Runs under pytest OR plain python3.15 (a minimal runner is at the bottom).
 Every test uses a temporary database file so no devswarm.db is left behind.
@@ -28,7 +28,10 @@ from skeletonizer import (
     skeleton_of_file, skeleton_of_folder, estimate_tokens,
     compression_stats, get_repo_summary,
 )
-from ast_db import init_db, get_connection, create_task, log_thought
+from ast_db import (
+    init_db, get_connection, create_task, log_thought,
+    get_task_history, log_telemetry, update_status,
+)
 
 # Absolute path to the sample file sitting next to this test file.
 SAMPLE = Path(__file__).parent / "sample_for_testing.py"
@@ -669,6 +672,271 @@ def test_sql_injection_stored_as_plain_text():
         assert row is not None, "Row not found after injection attempt."
         assert row[0] == evil, f"Description mismatch: {row[0]!r}"
         assert tables is not None, "tasks table was dropped – SQL injection succeeded!"
+    finally:
+        _remove_db(db_path)
+
+
+# ===========================================================================
+# TESTS u-aa  –  get_task_history, log_telemetry, update_status  (Day 8)
+# ===========================================================================
+
+def test_get_task_history_returns_task_and_thoughts():
+    """get_task_history returns the task dict and its thoughts ordered oldest first."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("hist-01", "History task", db_path=db_path)
+
+        # Insert two thoughts so we can verify ordering.
+        log_thought("hist-01", "planner", "Plan step A.", db_path=db_path)
+        log_thought("hist-01", "coder",   "Code step B.", db_path=db_path)
+
+        result = get_task_history("hist-01", db_path=db_path)
+
+        assert result is not None, "Expected a dict, got None."
+
+        # The task sub-dict must contain the id and description.
+        assert result["task"]["id"] == "hist-01"
+        assert result["task"]["description"] == "History task"
+
+        # There must be exactly two thoughts, oldest first.
+        thoughts = result["thoughts"]
+        assert len(thoughts) == 2, f"Expected 2 thoughts, got {len(thoughts)}"
+        assert thoughts[0]["explanation"] == "Plan step A."
+        assert thoughts[1]["explanation"] == "Code step B."
+
+        # Confirm ordering: the first thought's id must be smaller (older).
+        assert thoughts[0]["id"] < thoughts[1]["id"]
+    finally:
+        _remove_db(db_path)
+
+
+def test_get_task_history_unknown_task_returns_none():
+    """get_task_history returns None when the task_id does not exist."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        result = get_task_history("does-not-exist", db_path=db_path)
+        assert result is None, f"Expected None, got {result!r}"
+    finally:
+        _remove_db(db_path)
+
+
+def test_get_task_history_excludes_other_task_thoughts():
+    """Thoughts that belong to a different task must NOT appear in the history."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("task-A", "Task A", db_path=db_path)
+        create_task("task-B", "Task B", db_path=db_path)
+
+        log_thought("task-A", "planner", "Thought for A.", db_path=db_path)
+        log_thought("task-B", "coder",   "Thought for B.", db_path=db_path)
+
+        result_a = get_task_history("task-A", db_path=db_path)
+
+        # task-A's history must contain exactly one thought.
+        assert len(result_a["thoughts"]) == 1, (
+            f"Expected 1 thought for task-A, got {len(result_a['thoughts'])}"
+        )
+        # That thought must belong to task-A, not task-B.
+        assert result_a["thoughts"][0]["task_id"] == "task-A"
+        assert result_a["thoughts"][0]["explanation"] == "Thought for A."
+    finally:
+        _remove_db(db_path)
+
+
+def test_log_telemetry_returns_id_and_reads_back():
+    """log_telemetry returns an int id; the numbers survive a round-trip."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("tel-01", "Telemetry task", db_path=db_path)
+
+        new_id = log_telemetry(
+            task_id="tel-01",
+            tokens_before=5000,
+            tokens_after=400,
+            execution_seconds=1.23,
+            db_path=db_path,
+        )
+
+        # Must return a positive integer.
+        assert isinstance(new_id, int) and new_id >= 1
+
+        # Read the row back with plain SQL to verify every field.
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT task_id, tokens_before, tokens_after, execution_seconds"
+            " FROM telemetry WHERE id = ?",
+            (new_id,)
+        ).fetchone()
+        conn.close()
+
+        assert row is not None, "Telemetry row not found."
+        assert row[0] == "tel-01"
+        assert row[1] == 5000
+        assert row[2] == 400
+        assert abs(row[3] - 1.23) < 1e-6   # float comparison with tiny tolerance
+    finally:
+        _remove_db(db_path)
+
+
+def test_log_telemetry_unknown_task_raises():
+    """log_telemetry for a task_id not in tasks must raise sqlite3.IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        raised = False
+        try:
+            log_telemetry("ghost", 100, 10, db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for missing task_id."
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_changes_status():
+    """update_status changes the tasks.status field correctly."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("upd-01", "Update test", db_path=db_path)
+
+        update_status("upd-01", "coding", db_path=db_path)
+
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?", ("upd-01",)
+        ).fetchone()
+        conn.close()
+
+        assert row[0] == "coding", f"Expected 'coding', got {row[0]!r}"
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_invalid_status_raises():
+    """update_status with status 'banana' must raise sqlite3.IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("upd-02", "Bad status test", db_path=db_path)
+
+        raised = False
+        try:
+            update_status("upd-02", "banana", db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for invalid status."
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_unknown_task_raises_value_error():
+    """update_status for a non-existent task must raise ValueError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        raised = False
+        try:
+            update_status("no-such-task", "coding", db_path=db_path)
+        except ValueError:
+            raised = True
+
+        assert raised, "Expected ValueError for unknown task_id."
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_risk_score_high_accepted():
+    """update_status with risk_score='HIGH' must save it to the tasks row."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("upd-03", "Risk score test", db_path=db_path)
+
+        update_status("upd-03", "review", risk_score="HIGH", db_path=db_path)
+
+        conn = get_connection(db_path)
+        row = conn.execute(
+            "SELECT status, risk_score FROM tasks WHERE id = ?", ("upd-03",)
+        ).fetchone()
+        conn.close()
+
+        assert row[0] == "review", f"Expected 'review', got {row[0]!r}"
+        assert row[1] == "HIGH",   f"Expected 'HIGH', got {row[1]!r}"
+    finally:
+        _remove_db(db_path)
+
+
+def test_update_status_risk_score_extreme_raises():
+    """update_status with risk_score='EXTREME' must raise sqlite3.IntegrityError."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("upd-04", "Bad risk score", db_path=db_path)
+
+        raised = False
+        try:
+            update_status("upd-04", "review", risk_score="EXTREME", db_path=db_path)
+        except sqlite3.IntegrityError:
+            raised = True
+
+        assert raised, "Expected IntegrityError for risk_score='EXTREME'."
+    finally:
+        _remove_db(db_path)
+
+
+def test_full_pipeline_chain():
+    """Full chain: get_repo_summary → create_task → log_telemetry → log_thought
+    → update_status → get_task_history shows status 'review' and the thought."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+
+        # Step 1: get real compression numbers from the backend folder.
+        summary = get_repo_summary(BACKEND)
+        assert summary["tokens_before"] > summary["tokens_after"]
+
+        # Step 2: register a task in the database.
+        create_task("chain-day8", "Full pipeline chain test", db_path=db_path)
+
+        # Step 3: store the token telemetry using the real numbers.
+        tel_id = log_telemetry(
+            "chain-day8",
+            tokens_before=summary["tokens_before"],
+            tokens_after=summary["tokens_after"],
+            db_path=db_path,
+        )
+        assert isinstance(tel_id, int) and tel_id >= 1
+
+        # Step 4: log a thought from the reviewer agent.
+        log_thought(
+            "chain-day8", "reviewer",
+            "Code looks clean; no security issues found.",
+            db_path=db_path,
+        )
+
+        # Step 5: advance the task to 'review' status with a risk score.
+        update_status("chain-day8", "review", risk_score="LOW", db_path=db_path)
+
+        # Step 6: read everything back through get_task_history and verify.
+        history = get_task_history("chain-day8", db_path=db_path)
+
+        assert history is not None, "get_task_history returned None unexpectedly."
+        assert history["task"]["status"] == "review", (
+            f"Expected status 'review', got {history['task']['status']!r}"
+        )
+        assert history["task"]["risk_score"] == "LOW"
+        assert len(history["thoughts"]) == 1
+        assert history["thoughts"][0]["agent_role"] == "reviewer"
+        assert "clean" in history["thoughts"][0]["explanation"]
     finally:
         _remove_db(db_path)
 
