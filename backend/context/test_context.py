@@ -36,6 +36,8 @@ from ast_db import (
 from context_builder import (
     extract_keywords, build_context, build_and_log_context,
 )
+from audit_check import verify_audit_integrity
+from metrics_export import summarize_metrics, export_metrics
 
 # Absolute path to the sample file sitting next to this test file.
 SAMPLE = Path(__file__).parent / "sample_for_testing.py"
@@ -1357,6 +1359,129 @@ def test_tokens_saved_equals_before_minus_context():
     """tokens_saved must equal tokens_before - tokens_context."""
     result = build_context(BACKEND, "add a database column")
     assert result["tokens_saved"] == result["tokens_before"] - result["tokens_context"]
+
+
+# ===========================================================================
+# TESTS at-aw  –  audit_check + metrics_export  (Week 4)
+# ===========================================================================
+
+def test_verify_audit_integrity_passes_on_clean_db():
+    """A task with a thought and telemetry must pass the integrity checker."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("clean-01", "Clean audit task", db_path=db_path)
+        log_thought("clean-01", "planner", "Chose three files.", db_path=db_path)
+        log_telemetry("clean-01", 1000, 200, execution_seconds=0.5, db_path=db_path)
+        update_status("clean-01", "coding", db_path=db_path)
+
+        result = verify_audit_integrity(db_path)
+        assert result["passed"] is True, f"Expected pass, got {result}"
+        assert result["problems"] == []
+    finally:
+        _remove_db(db_path)
+
+
+def test_verify_audit_integrity_reports_known_problems():
+    """Duplicate step_number, past-queued with no thoughts, inverted token counts."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("dup-01", "Duplicate steps", db_path=db_path)
+        create_task("silent-01", "Moved on with no thoughts", db_path=db_path)
+        create_task("tok-01", "Bad telemetry", db_path=db_path)
+
+        conn = get_connection(db_path)
+        # Direct INSERT so we can plant rows the helpers would not create.
+        conn.execute(
+            "INSERT INTO thoughts (task_id, agent_role, explanation, step_number)"
+            " VALUES (?, ?, ?, ?)",
+            ("dup-01", "coder", "First attempt.", 1),
+        )
+        conn.execute(
+            "INSERT INTO thoughts (task_id, agent_role, explanation, step_number)"
+            " VALUES (?, ?, ?, ?)",
+            ("dup-01", "coder", "Same step again.", 1),
+        )
+        conn.execute(
+            "UPDATE tasks SET status = 'coding' WHERE id = ?",
+            ("silent-01",),
+        )
+        conn.execute(
+            "INSERT INTO telemetry (task_id, tokens_before, tokens_after)"
+            " VALUES (?, ?, ?)",
+            ("tok-01", 100, 250),
+        )
+        conn.commit()
+        conn.close()
+
+        result = verify_audit_integrity(db_path)
+        assert result["passed"] is False
+        blob = " ".join(result["problems"])
+        assert "duplicate step_number" in blob, blob
+        assert "no thoughts" in blob, blob
+        assert "bad numbers" in blob.lower() or "after=" in blob, blob
+    finally:
+        _remove_db(db_path)
+
+
+def test_summarize_metrics_empty_and_two_rows():
+    """Empty DB returns zeros; two known rows produce the right totals and averages."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        empty = summarize_metrics(db_path)
+        assert empty["n_runs"] == 0
+        assert empty["total_tokens_before"] == 0
+        assert empty["total_tokens_after"] == 0
+        assert empty["total_tokens_saved"] == 0
+        assert empty["avg_percent_saved"] == 0.0
+        assert empty["avg_execution_seconds"] == 0.0
+        assert empty["max_execution_seconds"] == 0.0
+
+        create_task("m-01", "Metrics A", db_path=db_path)
+        create_task("m-02", "Metrics B", db_path=db_path)
+        log_telemetry("m-01", 100, 40, execution_seconds=1.0, db_path=db_path)
+        log_telemetry("m-02", 200, 50, execution_seconds=3.0, db_path=db_path)
+
+        stats = summarize_metrics(db_path)
+        assert stats["n_runs"] == 2
+        assert stats["total_tokens_before"] == 300
+        assert stats["total_tokens_after"] == 90
+        assert stats["total_tokens_saved"] == 210
+        # Per-row percents are 60% and 75%; SQL AVG of those is 67.5.
+        assert stats["avg_percent_saved"] == 67.5
+        assert stats["avg_execution_seconds"] == 2.0
+        assert stats["max_execution_seconds"] == 3.0
+    finally:
+        _remove_db(db_path)
+
+
+def test_export_metrics_writes_four_files_and_csv_header():
+    """export_metrics creates csv/json/md/html; CSV is header plus one row per run."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("ex-01", "Export task one", db_path=db_path)
+        create_task("ex-02", "Export task two", db_path=db_path)
+        log_telemetry("ex-01", 500, 100, execution_seconds=0.2, db_path=db_path)
+        log_telemetry("ex-02", 800, 200, execution_seconds=0.3, db_path=db_path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            export_metrics(db_path, tmp)
+            names = set(os.listdir(tmp))
+            assert names == {
+                "telemetry.csv", "summary.json", "report.md", "chart.html",
+            }
+            csv_text = (Path(tmp) / "telemetry.csv").read_text(encoding="utf-8")
+            lines = [ln for ln in csv_text.splitlines() if ln.strip()]
+            assert lines[0].startswith("telemetry_id"), f"Missing header: {lines[0]}"
+            assert len(lines) == 3, f"Expected header + 2 data rows, got {len(lines)}"
+            md = (Path(tmp) / "report.md").read_text(encoding="utf-8")
+            assert "characters divided by 4" in md
+            assert "2 run" in md
+    finally:
+        _remove_db(db_path)
 
 
 # ===========================================================================

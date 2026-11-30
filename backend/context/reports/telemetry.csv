@@ -1,0 +1,6 @@
+telemetry_id,task_id,description,status,tokens_before,tokens_after,execution_seconds,created_at
+1,bench-db,Add a database column for user email verification,queued,37226,1921,0.03700699999171775,2026-11-30 12:10:07
+2,bench-api,Add an API endpoint that returns task history,queued,37226,2500,0.020937699999194592,2026-11-30 12:10:07
+3,bench-ui,Add a UI component for the Kanban status board,queued,37226,1921,0.023753400004352443,2026-11-30 12:10:07
+4,bench-test,Fix a failing test in the context module,queued,37226,2496,0.021244999996270053,2026-11-30 12:10:07
+5,bench-log,Add logging around the planner and coder agents,queued,37226,1921,0.021373299998231232,2026-11-30 12:10:07
