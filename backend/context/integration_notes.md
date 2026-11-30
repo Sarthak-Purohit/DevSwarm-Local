@@ -56,5 +56,49 @@
 
 ---
 
-*Import path: `from backend.context.ast_db import …` · `from backend.context.skeletonizer import get_repo_summary`*
+*Import path: `from backend.context.ast_db import …` · `from backend.context.skeletonizer import get_repo_summary` · `from backend.context.context_builder import build_and_log_context`*
+
+---
+
+## Week 3: plugging the context into the orchestrator
+
+CLI currently passes a hardcoded tree into `run_full_swarm` (`cli.py`,
+`user_prompt` + `repo_skeleton`).  Orchestrator then calls
+`run_planner(user_prompt=user_prompt, repo_skeleton=repo_skeleton)`.
+
+Replace that hardcoded `repo_skeleton` with a ranked, budgeted skeleton.
+Use an **absolute** path to `backend/` so it works from any working directory.
+`task_id` must already exist in SQLite (`create_task` first) because
+`build_and_log_context` writes telemetry and a thought.
+
+```python
+from pathlib import Path
+from backend.context.ast_db import create_task, init_db
+from backend.context.context_builder import build_and_log_context
+
+# cli.py lives in backend/agents/ → parent.parent is backend/
+BACKEND_ABS = str(Path(__file__).resolve().parent.parent)
+
+init_db()  # once at process start
+task_id = "cli-plan"  # or subtask.task_id once the planner has run
+create_task(task_id, user_prompt, db_path="devswarm.db")
+
+repo_skeleton = build_and_log_context(
+    task_id,
+    BACKEND_ABS,
+    user_prompt,
+)["context"]
+
+results = orchestrator.run_full_swarm(
+    user_prompt=user_prompt,
+    repo_skeleton=repo_skeleton,
+    on_status_change=live_terminal_logger,
+)
+```
+
+Inside `execute_subtask_pipeline` you can call the same helper with
+`subtask.task_id` and `subtask.description` after `create_task(...)`.
+Do **not** send `get_repo_summary(...)["summary"]` as the planner prompt
+once this is wired — that string is the whole repo and can blow the 4,096
+window.  `build_and_log_context` caps the skeleton at 2,500 tokens.
 

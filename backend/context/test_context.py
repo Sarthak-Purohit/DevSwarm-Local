@@ -33,6 +33,9 @@ from ast_db import (
     get_task_history, log_telemetry, update_status, normalize_status,
     STATUS_ALIASES,
 )
+from context_builder import (
+    extract_keywords, build_context, build_and_log_context,
+)
 
 # Absolute path to the sample file sitting next to this test file.
 SAMPLE = Path(__file__).parent / "sample_for_testing.py"
@@ -1216,6 +1219,144 @@ def test_full_flow_all_four_roles():
         )
     finally:
         _remove_db(db_path)
+
+
+# ===========================================================================
+# TESTS am-as  –  context_builder  (Week 3)
+# ===========================================================================
+
+def test_extract_keywords_drops_stops_and_keeps_unique():
+    """Stop words and short words are dropped; unique words keep first-seen order."""
+    result = extract_keywords("The API for the user user login")
+    assert result == ["api", "user", "login"], f"Unexpected keywords: {result}"
+    # 'to' is only 2 letters; 'a' / 'the' / 'and' are stop words.
+    result2 = extract_keywords("A to of and login")
+    assert result2 == ["login"]
+    assert extract_keywords("the and or") == []
+
+
+def test_path_keyword_ranks_above_non_match():
+    """A file whose path contains a keyword must rank above one that does not."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        auth = tmp / "auth"
+        auth.mkdir()
+        (auth / "login.py").write_text("def handle():\n    pass\n", encoding="utf-8")
+        misc = tmp / "misc"
+        misc.mkdir()
+        (misc / "helpers.py").write_text("def helper():\n    pass\n", encoding="utf-8")
+
+        result = build_context(tmp, "fix the login page")
+        assert result["files_included"], "Expected at least one included file."
+        # login.py scored +3 for the path hit; helpers.py scored 0.
+        assert result["files_included"][0] == "auth/login.py", (
+            f"Expected auth/login.py first, got {result['files_included']}"
+        )
+
+
+def test_tiny_max_tokens_respects_budget_or_truncates():
+    """Tiny budget: context tokens <= max_tokens, unless the first file is truncated."""
+    max_tokens = 20
+    result = build_context(BACKEND, "add an API endpoint for tasks", max_tokens=max_tokens)
+    ctx = result["context"]
+    ends_truncated = ctx.rstrip().endswith("# ...truncated")
+    if ends_truncated:
+        # The one allowed over-budget case: first skeleton did not fit whole.
+        assert "# ...truncated" in ctx
+    else:
+        assert estimate_tokens(ctx) <= max_tokens, (
+            f"estimate_tokens={estimate_tokens(ctx)} exceeded max_tokens={max_tokens}"
+        )
+
+
+def test_no_keyword_matches_still_nonempty():
+    """If nothing matches the keywords, path-order fallback still returns files."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "alpha.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
+        (tmp / "beta.py").write_text("def beta():\n    pass\n", encoding="utf-8")
+
+        result = build_context(tmp, "zzq xxq")
+        assert result["context"].strip(), "Context must not be empty on fallback."
+        assert result["files_included"], "files_included must not be empty on fallback."
+        # Path order: alpha.py before beta.py when every score is 0.
+        assert result["files_included"][0] == "alpha.py"
+
+
+def test_included_skeletons_are_whole():
+    """When a skeleton fits, it is never cut: the full skeleton_of_file text is present."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "one.py").write_text(
+            "class One:\n    def a(self):\n        return 1\n", encoding="utf-8"
+        )
+        (tmp / "two.py").write_text(
+            "class Two:\n    def b(self):\n        return 2\n", encoding="utf-8"
+        )
+
+        result = build_context(tmp, "class one two", max_tokens=2500)
+        for rel in result["files_included"]:
+            full = skeleton_of_file(tmp / rel)
+            if full:
+                assert full in result["context"], (
+                    f"Skeleton for {rel} was cut or missing:\n{result['context']}"
+                )
+            assert "# ...truncated" not in result["context"]
+
+
+def test_build_and_log_context_telemetry_thought_and_errors():
+    """One telemetry row + one thought; unknown task_id and bad path raise."""
+    db_path = _temp_db_path()
+    try:
+        init_db(db_path)
+        create_task("ctx-01", "Week 3 log test", db_path=db_path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "mod.py").write_text("def mod():\n    pass\n", encoding="utf-8")
+            build_and_log_context(
+                "ctx-01", tmp, "update the mod helper", db_path=db_path
+            )
+
+        conn = get_connection(db_path)
+        n_tel = conn.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0]
+        n_th = conn.execute("SELECT COUNT(*) FROM thoughts").fetchone()[0]
+        thought = conn.execute(
+            "SELECT explanation, why_this_decision FROM thoughts"
+        ).fetchone()
+        conn.close()
+
+        assert n_tel == 1, f"Expected 1 telemetry row, got {n_tel}"
+        assert n_th == 1, f"Expected 1 thought row, got {n_th}"
+        assert thought[0], "Thought explanation should be plain English, not empty."
+        assert "mod" in thought[1], f"Keywords should be in why_this_decision: {thought[1]!r}"
+
+        raised_id = False
+        try:
+            build_and_log_context(
+                "ghost-task", BACKEND, "anything", db_path=db_path
+            )
+        except sqlite3.IntegrityError:
+            raised_id = True
+        assert raised_id, "Expected IntegrityError for unknown task_id."
+
+        raised_path = False
+        try:
+            build_and_log_context(
+                "ctx-01", "/this/path/does/not/exist/at/all", "anything",
+                db_path=db_path,
+            )
+        except FileNotFoundError:
+            raised_path = True
+        assert raised_path, "Expected FileNotFoundError for a bad repo_path."
+    finally:
+        _remove_db(db_path)
+
+
+def test_tokens_saved_equals_before_minus_context():
+    """tokens_saved must equal tokens_before - tokens_context."""
+    result = build_context(BACKEND, "add a database column")
+    assert result["tokens_saved"] == result["tokens_before"] - result["tokens_context"]
 
 
 # ===========================================================================
