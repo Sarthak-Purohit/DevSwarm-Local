@@ -1,90 +1,54 @@
 # backend/context — Context, AST & Audit Database
 
-## What each file does
+**skeletonizer.py** compresses Python to signatures. **ast_db.py** stores tasks,
+thoughts and telemetry in SQLite. **context_builder.py** ranks skeletons against
+a task and packs them into a **2,500-token budget** (a 4,096-token window still
+needs room for the system prompt, the task, and the reply). **audit_check.py**
+inspects the DB. **metrics_export.py** writes CSV/JSON/Markdown plus an SVG chart.
 
-| File | Purpose |
-|------|---------|
-| `skeletonizer.py` | Reads `.py` files and produces a compact **skeleton** (signatures + first docstring line only). Runs on a single file or an entire folder. |
-| `ast_db.py` | Creates and owns the **SQLite schema** (`tasks`, `thoughts`, `telemetry`). Day 4/5 — no query helpers yet. |
-| `test_context.py` | Assert-based tests. Runs with `pytest` **or** plain `python3.15 test_context.py`. |
-| `sample_for_testing.py` | Tiny fixture file used by the skeletonizer tests. |
-
----
-
-## How to run on Windows
+## Windows — how to run
 
 ```powershell
-# Skeletonize a single file
-python3.15 backend/context/skeletonizer.py backend/context/sample_for_testing.py
-
-# Skeletonize an entire folder (shows stats too)
-python3.15 backend/context/skeletonizer.py backend/
-
-# Create / verify the database schema
-python3.15 backend/context/ast_db.py
-
-# Run the tests (plain Python)
-python3.15 backend/context/test_context.py
-
-# Run the tests with pytest (if installed)
-pytest backend/context/test_context.py -v
+Set-Location backend\context
+C:\Users\rstuv\.local\bin\python3.15.exe test_context.py
+C:\Users\rstuv\.local\bin\python3.15.exe context_benchmark.py
+C:\Users\rstuv\.local\bin\python3.15.exe run_benchmark_export.py
+C:\Users\rstuv\.local\bin\python3.15.exe audit_check.py devswarm.db
+C:\Users\rstuv\.local\bin\python3.15.exe ast_db.py
 ```
 
----
+`run_benchmark_export.py` uses a **temp** database (deleted afterwards) and writes
+`backend/context/reports/` (`telemetry.csv`, `summary.json`, `report.md`, `chart.html`).
+Open `chart.html` by double-clicking; the bars are inline SVG (no extra libraries).
 
-## Table schemas
+## Public functions
 
-### `tasks`
-| Column | Type | Notes | schemas.py field |
-|--------|------|-------|-----------------|
-| `id` | TEXT PK | Unique task identifier | `SubTask.task_id` |
-| `description` | TEXT NOT NULL | What the task does | `SubTask.description` |
-| `status` | TEXT NOT NULL | CHECK: `queued`, `coding`, `testing`, `review`, `ready_to_merge`, `needs_human_help` | *(pipeline-only, not in schemas.py)* |
-| `branch_name` | TEXT | Git worktree branch for this task | *(pipeline-only)* |
-| `risk_score` | TEXT nullable | CHECK: `LOW`, `MEDIUM`, `HIGH` or NULL. Set by the Reviewer agent after review. | `ReviewerVerdict.risk_score` |
-| `created_at` | TEXT | SQLite `CURRENT_TIMESTAMP` default | *(pipeline-only)* |
+| File | Function | Purpose |
+|---|---|---|
+| skeletonizer.py | `skeleton_of_file` / `skeleton_of_folder` | AST skeletons (skips `__pycache__`, `venv`, …) |
+| skeletonizer.py | `estimate_tokens` | `len(text) // 4` |
+| skeletonizer.py | `compression_stats` / `get_repo_summary` | Folder token stats + full skeleton |
+| context_builder.py | `extract_keywords` / `score_file` | Unique 3+ letter words; +3 path / +1 skeleton |
+| context_builder.py | `build_context(..., max_tokens=2500)` | Ranked, budgeted context dict |
+| context_builder.py | `build_and_log_context(task_id, ...)` | Same dict + telemetry + one thought |
+| ast_db.py | `init_db` / `get_connection` | Schema; `PRAGMA foreign_keys = ON` |
+| ast_db.py | `create_task` / `log_thought` / `log_telemetry` / `update_status` | Writes |
+| ast_db.py | `get_task_history` | `{task, thoughts}` or `None` → 404 |
+| ast_db.py | `normalize_status` | Display labels → snake_case |
+| audit_check.py | `verify_audit_integrity(db_path)` | `{passed, problems, warnings}` |
+| metrics_export.py | `summarize_metrics` / `export_metrics` | SQL aggregates; report folder |
 
-### `thoughts`
-| Column | Type | Notes | schemas.py field |
-|--------|------|-------|-----------------|
-| `id` | INTEGER PK AUTOINCREMENT | | |
-| `task_id` | TEXT NOT NULL | FK → `tasks.id` | `SubTask.task_id` |
-| `agent_role` | TEXT NOT NULL | CHECK: `planner`, `coder`, `reviewer` — maps to `AgentOrchestrator.run_*` methods. **Different** from `SubTask.role` (`BACKEND_DATA`/`FRONTEND_UI`), which is a task-assignment category. | *(pipeline stage, not directly in schemas.py)* |
-| `step_number` | INTEGER | Which coding step this thought belongs to (nullable for planner/reviewer) | `ExplainabilityLog.step_number` |
-| `explanation` | TEXT NOT NULL | Plain-English description a human can read | `ExplainabilityLog.human_explanation` |
-| `why_this_decision` | TEXT | Technical reasoning behind the agent's choice | `ExplainabilityLog.why_this_decision` |
-| `created_at` | TEXT | SQLite `CURRENT_TIMESTAMP` default | *(pipeline-only)* |
+`build_context` dict: `context`, `files_included`, `files_skipped`, `files_total`,
+`tokens_before`, `tokens_context`, `tokens_saved`, `percent_saved`, `elapsed_seconds`.
 
-### `telemetry`
-| Column | Type | Notes | schemas.py field |
-|--------|------|-------|-----------------|
-| `id` | INTEGER PK AUTOINCREMENT | | |
-| `task_id` | TEXT NOT NULL | FK → `tasks.id` | `SubTask.task_id` |
-| `tokens_before` | INTEGER | Raw source token estimate from `estimate_tokens()` | *(pipeline-only)* |
-| `tokens_after` | INTEGER | Skeleton token estimate from `estimate_tokens()` | *(pipeline-only)* |
-| `execution_seconds` | REAL | Pipeline wall-clock time (float) | *(pipeline-only)* |
-| `created_at` | TEXT | SQLite `CURRENT_TIMESTAMP` default | *(pipeline-only)* |
+## Tables
 
-> [!NOTE]
-> `thoughts.agent_role` (`planner`/`coder`/`reviewer`) is **not** the same as
-> `SubTask.role` (`BACKEND_DATA`/`FRONTEND_UI`).  `SubTask.role` is a task-assignment
-> role set by the planner; `agent_role` identifies which pipeline stage produced a thought.
+- **tasks** — `id`, `description`, `status` (`queued` · `coding` · `testing` ·
+  `review` · `ready_to_merge` · `needs_human_help`), `branch_name`, `risk_score`
+- **thoughts** — `agent_role` (`planner`/`coder`/`reviewer`/`test_writer`),
+  `step_number`, `explanation`, `why_this_decision`
+- **telemetry** — `tokens_before`, `tokens_after`, `execution_seconds`
 
----
+Token counts in reports are **estimates** (characters / 4), not a real tokenizer.
 
-## Mapping: database columns ↔ schemas.py fields
-
-| schemas.py class | schemas.py field | Table | Column |
-|-----------------|-----------------|-------|--------|
-| `SubTask` | `task_id` | `tasks` | `id` |
-| `SubTask` | `description` | `tasks` | `description` |
-| `ReviewerVerdict` | `risk_score` | `tasks` | `risk_score` |
-| `SubTask` | `task_id` | `thoughts` | `task_id` |
-| `ExplainabilityLog` | `step_number` | `thoughts` | `step_number` |
-| `ExplainabilityLog` | `human_explanation` | `thoughts` | `explanation` |
-| `ExplainabilityLog` | `why_this_decision` | `thoughts` | `why_this_decision` |
-
----
-
-## Indexes
-`idx_thoughts_task_id` on `thoughts(task_id)` and `idx_telemetry_task_id` on `telemetry(task_id)` — both created by `init_db()`.
+See [integration_notes.md](integration_notes.md) and [VIVA_PREP.md](VIVA_PREP.md).

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>DevSwarm token chart</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  .legend span { display: inline-block; width: 14px; height: 14px; margin-right: 6px; }
+</style>
+</head>
+<body>
+<h1>Tokens before vs after (per run)</h1>
+<p class="legend">
+  <span style="background:#3b6ea5"></span> tokens before
+  <span style="background:#3fa66b; margin-left:12px"></span> tokens after
+</p>
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="300" viewBox="0 0 540 300">
+  <line x1="40" y1="40" x2="40" y2="240" stroke="#333"/>
+  <line x1="40" y1="240" x2="520" y2="240" stroke="#333"/>
+  <rect x="50" y="40" width="28" height="200" fill="#3b6ea5"/><rect x="82" y="230" width="28" height="10" fill="#3fa66b"/><text x="80" y="256" text-anchor="middle" font-size="10">bench-db</text><text x="64" y="36" text-anchor="middle" font-size="9">37226</text><text x="96" y="226" text-anchor="middle" font-size="9">1921</text>
+<rect x="140" y="40" width="28" height="200" fill="#3b6ea5"/><rect x="172" y="227" width="28" height="13" fill="#3fa66b"/><text x="170" y="256" text-anchor="middle" font-size="10">bench-api</text><text x="154" y="36" text-anchor="middle" font-size="9">37226</text><text x="186" y="223" text-anchor="middle" font-size="9">2500</text>
+<rect x="230" y="40" width="28" height="200" fill="#3b6ea5"/><rect x="262" y="230" width="28" height="10" fill="#3fa66b"/><text x="260" y="256" text-anchor="middle" font-size="10">bench-ui</text><text x="244" y="36" text-anchor="middle" font-size="9">37226</text><text x="276" y="226" text-anchor="middle" font-size="9">1921</text>
+<rect x="320" y="40" width="28" height="200" fill="#3b6ea5"/><rect x="352" y="227" width="28" height="13" fill="#3fa66b"/><text x="350" y="256" text-anchor="middle" font-size="10">bench-test</text><text x="334" y="36" text-anchor="middle" font-size="9">37226</text><text x="366" y="223" text-anchor="middle" font-size="9">2496</text>
+<rect x="410" y="40" width="28" height="200" fill="#3b6ea5"/><rect x="442" y="230" width="28" height="10" fill="#3fa66b"/><text x="440" y="256" text-anchor="middle" font-size="10">bench-log</text><text x="424" y="36" text-anchor="middle" font-size="9">37226</text><text x="456" y="226" text-anchor="middle" font-size="9">1921</text>
+</svg>
+<p>Token counts are estimates (characters / 4), not a real tokenizer.</p>
+</body>
+</html>

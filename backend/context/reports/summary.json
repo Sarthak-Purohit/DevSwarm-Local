@@ -1,0 +1,10 @@
+{
+  "n_runs": 5,
+  "total_tokens_before": 186130,
+  "total_tokens_after": 10759,
+  "total_tokens_saved": 175371,
+  "avg_percent_saved": 94.2,
+  "avg_execution_seconds": 0.024863279997953215,
+  "max_execution_seconds": 0.03700699999171775,
+  "min_execution_seconds": 0.020937699999194592
+}
