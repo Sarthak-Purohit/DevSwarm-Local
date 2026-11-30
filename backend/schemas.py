@@ -24,3 +24,6 @@ class ReviewerVerdict(BaseModel):
     passed: bool
     risk_score: Literal["LOW", "MEDIUM", "HIGH"]
     notes: str
+class TestSuiteStep(BaseModel):
+    test_file: str
+    test_code: str
