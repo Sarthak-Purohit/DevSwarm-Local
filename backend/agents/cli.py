@@ -1,5 +1,7 @@
+from pathlib import Path
 from typing import Dict, Any
 from backend.agents.orchestrator import AgentOrchestrator
+from backend.context.context_builder import build_context
 
 
 def live_terminal_logger(task_id: str, status: str, meta: Dict[str, Any]):
@@ -23,10 +25,12 @@ def run_interactive_cli():
         )
         print(f"\nUsing demo prompt:\n'{user_prompt}'\n")
 
-    print("\n[Stage 1] Running Planner Agent...")
+    print("\n[Stage 1] Scanning AST Context & Running Planner Agent...")
+    backend_dir = str(Path(__file__).resolve().parent.parent)
+    repo_skeleton = build_context(backend_dir, user_prompt)["context"]
     results = orchestrator.run_full_swarm(
         user_prompt=user_prompt,
-        repo_skeleton="backend/\n  schemas.py\n  agents/orchestrator.py\n  systems/worktree.py",
+        repo_skeleton=repo_skeleton,
         on_status_change=live_terminal_logger
     )
 

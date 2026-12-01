@@ -26,3 +26,42 @@ The primary goal of this project is to democratize autonomous AI coding by makin
 - **Systems & Isolation:** Git CLI (`git worktree`), Native Python `subprocess` Test Runner (`pytest`), FastAPI
 - **Context Management:** Python Built-in `ast` (for lightweight code skeletonization), `sqlite3`
 - **Frontend Dashboard:** React (Vite), Tailwind CSS, `react-diff-viewer-continued`
+
+## Quickstart (Docker-Free Local Execution)
+
+### 1. Prerequisites
+- Python 3.10+ with `venv`
+- Node.js 18+ & `npm`
+- [Ollama](https://ollama.com/) running locally with `qwen2.5-coder:3b` and `qwen2.5-coder:1.5b` pulled:
+  ```bash
+  ollama pull qwen2.5-coder:3b
+  ollama pull qwen2.5-coder:1.5b
+  ```
+
+### 2. Start the FastAPI Control Plane
+```bash
+source venv/bin/activate
+uvicorn backend.main:app --reload --port 8000
+```
+
+### 3. Start the React Dashboard
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:5173` in your browser. Vite proxies `/api/*` requests directly to `http://127.0.0.1:8000`.
+
+### 4. Run Tests
+```bash
+./venv/bin/pytest -v
+```
+
+## REST API Endpoints (`backend/main.py`)
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health` | Health check (`{"status": "ok"}`). |
+| `POST` | `/api/tasks` | Accepts `{"prompt": "..."}` (or `description`), scans AST context, and runs `AgentOrchestrator` in the background (`202 Accepted`). |
+| `GET` | `/api/tasks` | Returns active tasks (with statuses, `thought_logs`, `git_diff`, `reviewer_verdict`, `risk_score`) and AST token-savings `telemetry`. |
+| `POST` | `/api/tasks/{id}/merge` | Runs conflict-checked `git merge --no-commit --no-ff` into `main`, finalizes merge, and cleans up the worktree (`409` on conflict). |
+| `POST` | `/api/tasks/{id}/reject` | Discards the isolated worktree and deletes the `swarm/{id}` branch. |

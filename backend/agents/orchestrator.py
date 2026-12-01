@@ -170,14 +170,15 @@ class AgentOrchestrator:
 
         # Retry coding and testing up to 3 times if pytest fails
         for attempt in range(1, max_retries + 1):
-            _notify("Coding", {"attempt": attempt})
+            _notify("Coding", {"attempt": attempt, "retry_count": attempt - 1, "last_error": last_error})
             coder_step = self.run_coder(
                 subtask=subtask,
                 step_number=attempt,
                 existing_code=current_code,
                 error_traceback=last_error
             )
-            thought_history.append(coder_step.explainability_log.model_dump())
+            log_dict = coder_step.explainability_log.model_dump()
+            thought_history.append(log_dict)
 
             self.worktree_mgr.write_code(
                 task_id=subtask.task_id,
@@ -186,7 +187,15 @@ class AgentOrchestrator:
             )
             current_code = coder_step.code_content
 
-            _notify("Testing", {"attempt": attempt})
+            _notify(
+                "Testing",
+                {
+                    "attempt": attempt,
+                    "retry_count": attempt,
+                    "explainability_log": log_dict,
+                    "pytest_status": "running",
+                },
+            )
             passed, test_output = self.worktree_mgr.run_tests(subtask.task_id)
             if passed:
                 tests_passed = True
@@ -197,7 +206,7 @@ class AgentOrchestrator:
         git_diff = self.worktree_mgr.get_diff(subtask.task_id)
 
         if tests_passed:
-            _notify("Review", {"git_diff": git_diff})
+            _notify("Review", {"git_diff": git_diff, "pytest_status": "passed"})
             review_verdict = self.run_reviewer(git_diff)
             final_status = "Ready to Merge" if review_verdict.passed else "Review"
         else:
@@ -216,6 +225,9 @@ class AgentOrchestrator:
             "status": final_status,
             "worktree_path": str(wt_path),
             "attempts_used": len(thought_history),
+            "retry_count": len(thought_history),
+            "max_retries": max_retries,
+            "pytest_status": "passed" if tests_passed else "failed",
             "thought_logs": thought_history,
             "git_diff": git_diff,
             "reviewer_verdict": review_verdict.model_dump()

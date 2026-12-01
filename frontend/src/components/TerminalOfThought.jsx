@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Terminal, BrainCircuit } from 'lucide-react';
 
 const ROLE_COLORS = {
   planner: 'text-purple-300 bg-purple-500/15 border-purple-500/30',
+  test_writer: 'text-amber-300 bg-amber-500/15 border-amber-500/30',
   coder: 'text-sky-300 bg-sky-500/15 border-sky-500/30',
   reviewer: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30',
 };

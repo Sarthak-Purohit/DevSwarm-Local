@@ -1,5 +1,6 @@
 import subprocess  # Lets Python run terminal commands like "git" and "pytest"
 import shutil      # Used to delete folders cleanly
+import sys         # Used to invoke pytest via the active Python interpreter
 from pathlib import Path
 from typing import Tuple
 
@@ -51,9 +52,9 @@ class WorktreeManager:
         """Runs pytest inside the task's worktree folder with a 30-second time limit."""
         wt_path = self._validate_boundary(self.worktrees_dir / task_id)
         try:
-            # Run pytest and capture the terminal output
+            # Run pytest using the current Python interpreter and capture the terminal output
             result = subprocess.run(
-                ["pytest", "--tb=short", "-q"],
+                [sys.executable, "-m", "pytest", "--tb=short", "-q"],
                 cwd=wt_path,
                 capture_output=True,
                 text=True,
