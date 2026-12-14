@@ -4,14 +4,16 @@ import {
   Plus,
   Terminal,
   ShieldCheck,
-  Sparkles,
+  Sun,
+  Moon,
   Wifi,
   WifiOff,
   PlayCircle,
 } from 'lucide-react';
 
 export function Header({
-  telemetry,
+  theme,
+  onToggleTheme,
   connectionStatus,
   mode,
   onToggleMode,
@@ -20,55 +22,54 @@ export function Header({
   onToggleTerminal,
   lastUpdated,
 }) {
-  const tokensBefore = telemetry?.tokens_before ?? 7705;
-  const tokensAfter = telemetry?.tokens_after ?? 822;
-  const tokensSaved = telemetry?.tokens_saved ?? Math.max(0, tokensBefore - tokensAfter);
-  const percentSaved =
-    telemetry?.percent_saved ??
-    (tokensBefore > 0 ? ((tokensSaved / tokensBefore) * 100).toFixed(1) : '0.0');
+  const isDark = theme === 'dark';
 
   return (
-    <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30">
-      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+    <header className="border-b border-slate-200/80 dark:border-slate-800 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md sticky top-0 z-30 shadow-sm shadow-slate-200/40 dark:shadow-none transition-colors duration-200">
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
         {/* Brand & Air-Gapped Status */}
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
+        <div className="flex items-center gap-3.5">
+          <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/25">
             <Cpu className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold tracking-tight text-white">DevSwarm Local</h1>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                DevSwarm Local
+              </h1>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
                 <ShieldCheck className="w-3 h-3" />
                 Air-Gapped • $0.00 API Cost
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Git Worktree Isolation • Native Subprocess Pytest • Ollama (Qwen2.5-Coder 3B / 1.5B)
             </p>
           </div>
         </div>
 
-        {/* Token / Cost Savings Telemetry */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="hidden lg:flex items-center gap-4 px-3.5 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs">
-            <div className="flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-slate-400">AST Compression:</span>
-              <span className="font-semibold text-emerald-400">{percentSaved}% saved</span>
-            </div>
-            <div className="h-3.5 w-px bg-slate-800" />
-            <div>
-              <span className="text-slate-400">Context: </span>
-              <span className="font-mono text-slate-200">{tokensAfter.toLocaleString()}</span>
-              <span className="text-slate-500"> / 4,096 tok</span>
-            </div>
-            <div className="h-3.5 w-px bg-slate-800" />
-            <div>
-              <span className="text-slate-400">Saved: </span>
-              <span className="font-mono text-indigo-300">{tokensSaved.toLocaleString()} tok</span>
-            </div>
-          </div>
+        {/* Controls */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Manual Light / Dark Theme Toggle */}
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+            aria-label={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-100/80 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+          >
+            {isDark ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <span>Light</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Dark</span>
+              </>
+            )}
+          </button>
 
           {/* Polling & Mode Controls */}
           <button
@@ -77,10 +78,10 @@ export function Header({
             title="Switch between Live FastAPI 1s Polling and Built-in Demo Data"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
               mode === 'demo'
-                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 hover:bg-amber-500/25'
+                ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30 hover:bg-amber-100 dark:hover:bg-amber-500/25'
                 : connectionStatus === 'connected'
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-                : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'
+                ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25'
+                : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30 hover:bg-rose-100 dark:hover:bg-rose-500/25'
             }`}
           >
             {mode === 'demo' ? (
@@ -106,8 +107,8 @@ export function Header({
             onClick={onToggleTerminal}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
               isTerminalOpen
-                ? 'bg-indigo-600/25 text-indigo-200 border-indigo-500/50'
-                : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                ? 'bg-indigo-50 dark:bg-indigo-600/25 text-indigo-700 dark:text-indigo-200 border-indigo-200 dark:border-indigo-500/50'
+                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
@@ -117,7 +118,7 @@ export function Header({
           <button
             type="button"
             onClick={onOpenNewTask}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-950/50 transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-sm shadow-indigo-500/25 transition"
           >
             <Plus className="w-4 h-4" />
             New Task
