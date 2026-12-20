@@ -3,9 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#06070b" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>DevSwarm Local — Air-Gapped Multi-Agent Coding Orchestrator</title>
+    <script>
+      // Apply the saved theme before first paint so there is no light/dark flash.
+      (function () {
+        try {
+          var saved = localStorage.getItem('devswarm-theme');
+          document.documentElement.classList.toggle('dark', saved ? saved === 'dark' : true);
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
