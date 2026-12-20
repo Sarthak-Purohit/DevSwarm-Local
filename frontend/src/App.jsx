@@ -1,11 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { useTaskPolling } from './hooks/useTaskPolling';
 import { Header } from './components/Header';
+import { StatsBar } from './components/StatsBar';
+import { BoardToolbar } from './components/BoardToolbar';
 import { KanbanBoard } from './components/KanbanBoard';
 import { TerminalOfThought } from './components/TerminalOfThought';
 import { ReviewDrawer } from './components/ReviewDrawer';
 import { NewTaskModal } from './components/NewTaskModal';
+import { EmptyState } from './components/EmptyState';
+import { BoardSkeleton } from './components/BoardSkeleton';
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
 
 export default function App() {
   const {
@@ -23,9 +33,9 @@ export default function App() {
 
   const [theme, setTheme] = useState(() => {
     if (typeof window !== 'undefined') {
-      return localStorage.getItem('devswarm-theme') || 'light';
+      return localStorage.getItem('devswarm-theme') || 'dark';
     }
-    return 'light';
+    return 'dark';
   });
 
   useEffect(() => {
@@ -36,77 +46,143 @@ export default function App() {
 
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [isReviewOpen, setIsReviewOpen] = useState(false);
-  const [isTerminalOpen, setIsTerminalOpen] = useState(true);
+  // Keep the reasoning console out of the way on phones, where it would cover the board.
+  const [isTerminalOpen, setIsTerminalOpen] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return !window.matchMedia('(max-width: 640px)').matches;
+  });
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState('ALL');
+  const searchRef = useRef(null);
 
   const selectedTask = tasks.find((t) => t.task_id === selectedTaskId) || null;
+  const isInitialLoad = mode === 'live' && connectionStatus === 'connecting' && tasks.length === 0;
+
+  const visibleTasks = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tasks.filter((t) => {
+      if (roleFilter !== 'ALL' && t.role !== roleFilter) return false;
+      if (!q) return true;
+      return [t.task_id, t.description, t.target_file, t.branch_name]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(q));
+    });
+  }, [tasks, query, roleFilter]);
 
   const handleSelectTask = (task) => {
     setSelectedTaskId(task.task_id);
     setIsReviewOpen(true);
   };
 
-  const handleToggleMode = () => {
-    setMode((prev) => (prev === 'live' ? 'demo' : 'live'));
-  };
-
-  const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  };
+  // Global keyboard shortcuts: N = new task, T = toggle terminal, / = search.
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+      if (isNewTaskOpen || isReviewOpen) return;
+      const key = e.key.toLowerCase();
+      if (key === 'n') {
+        e.preventDefault();
+        setIsNewTaskOpen(true);
+      } else if (key === 't') {
+        e.preventDefault();
+        setIsTerminalOpen((v) => !v);
+      } else if (key === '/') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isNewTaskOpen, isReviewOpen]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-indigo-50/40 dark:from-slate-950 dark:via-slate-950 dark:to-indigo-950/20 text-slate-900 dark:text-slate-100 flex flex-col pb-72 transition-colors duration-200">
+    <div className="app-backdrop min-h-screen flex flex-col text-slate-900 dark:text-slate-100">
       <Header
         theme={theme}
-        onToggleTheme={handleToggleTheme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         connectionStatus={connectionStatus}
         mode={mode}
-        onToggleMode={handleToggleMode}
+        onSetMode={setMode}
         onOpenNewTask={() => setIsNewTaskOpen(true)}
         isTerminalOpen={isTerminalOpen}
         onToggleTerminal={() => setIsTerminalOpen((v) => !v)}
         lastUpdated={lastUpdated}
       />
 
-      <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+      {/* Bottom padding tracks the real height of the docked terminal so it never covers content. */}
+      <main
+        className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 pt-6 space-y-5"
+        style={{ paddingBottom: 'calc(var(--terminal-h, 3rem) + 1.75rem)' }}
+      >
         {mode === 'live' && connectionStatus === 'offline' && (
-          <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200 shadow-sm">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>
-                FastAPI Control Plane (<code className="font-mono font-semibold text-amber-950 dark:text-amber-100">GET /api/tasks</code>) is not reachable on{' '}
-                <code className="font-mono font-semibold text-amber-950 dark:text-amber-100">localhost:8000</code>. Start{' '}
-                <code className="font-mono font-semibold text-amber-950 dark:text-amber-100">uvicorn backend.main:app --reload</code> or switch to Demo Mode to preview the UI.
+          <div className="animate-rise-in rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-400/20 dark:bg-amber-400/[0.07] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-amber-900 dark:text-amber-100">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 mt-0.5 text-amber-600 dark:text-amber-300 shrink-0" />
+              <span className="leading-relaxed">
+                The FastAPI control plane isn&apos;t reachable on{' '}
+                <code className="font-mono text-xs font-semibold">localhost:8000</code>. Start it with{' '}
+                <code className="font-mono text-xs font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-400/10">
+                  uvicorn backend.main:app --reload
+                </code>{' '}
+                or preview the UI with demo data.
               </span>
             </div>
             <button
               type="button"
               onClick={() => setMode('demo')}
-              className="px-3 py-1.5 rounded-lg font-semibold bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-400/40 transition"
+              className="btn h-8 border-amber-300 bg-amber-100 hover:bg-amber-200 text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/15 dark:hover:bg-amber-400/25 dark:text-amber-100"
             >
-              Load Demo Data
+              Load demo data
             </button>
           </div>
         )}
 
         {actionError && (
-          <div className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/40 px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200 shadow-sm">
-            <span>{actionError}</span>
+          <div className="animate-rise-in rounded-xl border border-rose-200 bg-rose-50 dark:border-rose-400/25 dark:bg-rose-400/[0.08] px-4 py-3 flex items-center justify-between gap-3 text-[13px] text-rose-800 dark:text-rose-100">
+            <span className="flex items-center gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-500 dark:text-rose-300 shrink-0" />
+              <span className="truncate">{actionError}</span>
+            </span>
             <button
               type="button"
               onClick={() => setActionError(null)}
-              className="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-500/20"
+              aria-label="Dismiss error"
+              className="p-1 rounded-md hover:bg-rose-100 dark:hover:bg-rose-400/15 transition"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        <KanbanBoard
-          tasks={tasks}
-          selectedTaskId={selectedTaskId}
-          onSelectTask={handleSelectTask}
-        />
+        <StatsBar tasks={tasks} />
+
+        {tasks.length === 0 ? (
+          isInitialLoad ? (
+            <BoardSkeleton />
+          ) : (
+            <EmptyState onNewTask={() => setIsNewTaskOpen(true)} />
+          )
+        ) : (
+          <>
+            <BoardToolbar
+              ref={searchRef}
+              query={query}
+              onQueryChange={setQuery}
+              roleFilter={roleFilter}
+              onRoleFilterChange={setRoleFilter}
+              visibleCount={visibleTasks.length}
+              totalCount={tasks.length}
+            />
+
+            <KanbanBoard
+              tasks={visibleTasks}
+              selectedTaskId={selectedTaskId}
+              onSelectTask={handleSelectTask}
+              isFiltered={visibleTasks.length !== tasks.length}
+            />
+          </>
+        )}
       </main>
 
       <TerminalOfThought
@@ -114,6 +190,7 @@ export default function App() {
         selectedTask={selectedTask}
         isOpen={isTerminalOpen}
         onToggle={() => setIsTerminalOpen((v) => !v)}
+        onClearSelection={() => setSelectedTaskId(null)}
       />
 
       {isReviewOpen && selectedTask && (
