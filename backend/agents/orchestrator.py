@@ -12,6 +12,9 @@ from backend.schemas import (
 )
 from backend.systems.worktree import WorktreeManager
 
+PRIMARY_MODEL = "qwen2.5-coder:3b"
+REVIEWER_MODEL = "qwen2.5-coder:1.5b"
+
 
 class AgentOrchestrator:
     """
@@ -21,8 +24,8 @@ class AgentOrchestrator:
 
     def __init__(
         self,
-        primary_model: str = "qwen2.5-coder:3b",
-        reviewer_model: str = "qwen2.5-coder:1.5b",
+        primary_model: str = PRIMARY_MODEL,
+        reviewer_model: str = REVIEWER_MODEL,
         temperature: float = 0.1,
     ) -> None:
         self.primary_model = primary_model
@@ -96,7 +99,7 @@ class AgentOrchestrator:
                 {"role": "user", "content": user_content},
             ],
             format=PlannerOutput.model_json_schema(),
-            options={"temperature": self.temperature},
+            options={"temperature": self.temperature, "num_predict": 1024},
         )
         plan = PlannerOutput.model_validate_json(response["message"]["content"])
 
@@ -134,7 +137,7 @@ class AgentOrchestrator:
                 {"role": "user", "content": user_content},
             ],
             format=TestSuiteStep.model_json_schema(),
-            options={"temperature": self.temperature},
+            options={"temperature": self.temperature, "num_predict": 1024},
         )
         return TestSuiteStep.model_validate_json(response["message"]["content"])
 
@@ -192,7 +195,7 @@ class AgentOrchestrator:
                 {"role": "user", "content": "\n\n".join(prompt_parts)},
             ],
             format=CoderStep.model_json_schema(),
-            options={"temperature": self.temperature},
+            options={"temperature": self.temperature, "num_predict": 1024},
         )
         return CoderStep.model_validate_json(response["message"]["content"])
 
@@ -219,7 +222,7 @@ class AgentOrchestrator:
                 {"role": "user", "content": user_content},
             ],
             format=ReviewerVerdict.model_json_schema(),
-            options={"temperature": self.temperature},
+            options={"temperature": self.temperature, "num_predict": 512},
         )
         return ReviewerVerdict.model_validate_json(response["message"]["content"])
 
